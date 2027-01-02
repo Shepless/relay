@@ -36,7 +36,7 @@ import { TriggerEngine } from '../../src/pipeline/triggers';
 import { idleMergeQueue, scriptedAdapters, testClock, testProject, workflow } from './pipeline';
 
 
-export const OPUS = { runner: 'claude', model: 'opus' } as const;
+const OPUS = { runner: 'claude', model: 'opus' } as const;
 const GEMINI = { runner: 'claude', model: 'gemini' } as const;
 const CATALOG = [OPUS, GEMINI].map((slot) => ({ ...slot, available: true }));
 const LEAD_CALLER: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };

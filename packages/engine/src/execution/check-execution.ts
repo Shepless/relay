@@ -14,15 +14,6 @@ import { runCommand, type CommandOptions, type CommandResult } from '../pipeline
 export type CheckResult = Pick<CommandResult, 'passed' | 'output' | 'durationMs' | 'exitCode' | 'signal' | 'classification' | 'counts'>
   & Partial<Pick<CommandResult, 'telemetry' | 'logPath'>>;
 
-/**
- * Runs `command` through the shared runner in `cwd`; `signal` kills its whole process group. Under `lease`, it waits for
- * a `test` lease and runs contained by its budget. Resolves however it exits (a refused lease rejects).
- */
-export function runCheck(command: string, cwd: string, signal?: AbortSignal, lease?: Leased): Promise<CheckResult> {
-  if (lease === undefined) return runCommand({ command, cwd, signal });
-  return lease(({ budget, waitMs }) => runCommand({ command, cwd, signal, budget, leaseWaitMs: waitMs }), signal);
-}
-
 export interface ParallelRun {
   /** Called once for a run in which a folder failed while another was running and then passed on its own. */
   readonly onCollision: () => void;

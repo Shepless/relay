@@ -111,7 +111,7 @@ export function repairStep(workflow: Workflow): WorkflowStep | undefined {
  * The step a merge conflict is resolved on: the workflow's repair step (else its first build step) as a `repair` named
  * `resolve_conflict`, so the Coder's models and limits run it; undefined when the workflow has neither.
  */
-export function conflictStep(workflow: Workflow): WorkflowStep | undefined {
+function conflictStep(workflow: Workflow): WorkflowStep | undefined {
   const coder = repairStep(workflow) ?? workflow.steps.find((step) => step.enabled && step.step_type === 'agent');
   return coder ? { ...coder, step_name: RESOLVE_CONFLICT, step_type: 'repair' } : undefined;
 }

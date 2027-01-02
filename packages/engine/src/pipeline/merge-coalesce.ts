@@ -16,7 +16,7 @@ const MAX_REMEMBERED = 500;
 
 const OTHER_QUEUED = 'SELECT 1 FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL AND slice_id <> ? LIMIT 1';
 /** Every other unheld slice with a dispatch open: only open dispatches are walked, never history. */
-export const RUNNING_NEIGHBOURS = `SELECT s.id AS sliceId, p.run_id AS runId, d.step_name AS step, d.workflow_slug AS slug,
+const RUNNING_NEIGHBOURS = `SELECT s.id AS sliceId, p.run_id AS runId, d.step_name AS step, d.workflow_slug AS slug,
     r.pipeline_json AS workflow, min(d.created_at) AS since
   FROM step_dispatches AS d INDEXED BY step_dispatches_active
   CROSS JOIN runs AS r ON r.id = d.run_id
@@ -25,7 +25,7 @@ export const RUNNING_NEIGHBOURS = `SELECT s.id AS sliceId, p.run_id AS runId, d.
   WHERE d.ended_at IS NULL AND s.id <> ? AND s.state = 'active' AND s.hold_code IS NULL AND s.current_step = d.step_name
     AND p.merge_queue_seq IS NULL
   GROUP BY d.run_id`;
-export const STEP_DURATIONS = `SELECT ended_at - created_at AS ms FROM step_dispatches INDEXED BY step_dispatches_step_time
+const STEP_DURATIONS = `SELECT ended_at - created_at AS ms FROM step_dispatches INDEXED BY step_dispatches_step_time
   WHERE workflow_slug = ? AND step_name = ? AND created_at >= ? AND ended_at IS NOT NULL AND outcome = 'succeeded' ORDER BY ms`;
 /** A watched neighbour still on its way: in its final step, or just past it and not yet in the queue. */
 const STILL_COMING = `SELECT s.current_step AS step, r.pipeline_json AS workflow,

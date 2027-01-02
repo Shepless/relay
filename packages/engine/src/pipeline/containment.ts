@@ -70,7 +70,7 @@ export function parseCpuSet(list: string): number[] | null {
 }
 
 /** `cpus` as a compact `taskset` list (`0-3,6`). */
-export function cpuListOf(cpus: readonly number[]): string {
+function cpuListOf(cpus: readonly number[]): string {
   const parts: string[] = [];
   for (let i = 0; i < cpus.length; i += 1) {
     const start = cpus[i]!;
@@ -188,7 +188,7 @@ function usableCpuSet(cpuSet: string | undefined, allowed: () => readonly number
 }
 
 /** `name` as an executable file in a fixed system folder, or null. */
-export function systemBinary(name: Wrapper): string | null {
+function systemBinary(name: Wrapper): string | null {
   for (const dir of SYSTEM_DIRS) {
     const path = join(dir, name);
     try {
@@ -202,7 +202,7 @@ export function systemBinary(name: Wrapper): string | null {
 }
 
 /** The CPUs this process may run on (`Cpus_allowed_list` in `/proc/self/status`), or null when it cannot be read. */
-export function allowedCpus(): readonly number[] | null {
+function allowedCpus(): readonly number[] | null {
   try {
     const line = /^Cpus_allowed_list:\s*(\S+)/m.exec(readFileSync('/proc/self/status', 'utf8'))?.[1];
     return line === undefined ? null : parseCpuSet(line);

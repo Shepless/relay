@@ -49,7 +49,7 @@ const RELEASE_NOTES_CORE = 'Write the release notes for the release this task na
  * The mechanics Relay needs from a model step whatever its workflow says: what it must and must not do, and how it hands its work back.
  * Held in engine code so no workflow edit loosens them. `builds`: the step works in a delivery build, whatever the owner named it.
  */
-export function stepCoreInstructions({ step_type, step_name, output }: Pick<WorkflowStep, 'step_type' | 'step_name' | 'output'>, builds = false): string {
+function stepCoreInstructions({ step_type, step_name, output }: Pick<WorkflowStep, 'step_type' | 'step_name' | 'output'>, builds = false): string {
   if (step_type === 'review' || output === 'verdict') return REVIEW_CORE;
   if (step_type === 'repair') return REPAIR_CORE;
   if (step_name === RELEASE_NOTES_STEP) return RELEASE_NOTES_CORE;

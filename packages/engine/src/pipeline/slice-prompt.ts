@@ -25,7 +25,7 @@ const diskPath = (recordsDir: string, path: string): string => projectFileLocati
  * With `inputs` (a remote job) each is staged and named by the worker's path instead, and one gone from disk is a `MissingInputError`.
  * '' when it has none.
  */
-export async function attachmentsSection(
+async function attachmentsSection(
   conn: SqlConnection, recordsDir: string, sliceId: string, audience: Exclude<Audience, 'none'>, inputs?: JobInputs,
 ): Promise<string> {
   const attachments = readEffectiveAttachments(conn, sliceId);

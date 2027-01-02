@@ -32,7 +32,7 @@ export interface ReviewScope {
 }
 
 /** The run's judged reviews, oldest first (`step_dispatches_run_created` seeks the run and serves the order); a reviewer's own (`?2`) reads its own findings, not a dual round's merged ruling. */
-export const PRIOR_REVIEWS = `SELECT rowid, verdict,
+const PRIOR_REVIEWS = `SELECT rowid, verdict,
     CASE WHEN ?2 IS NULL OR json_type(config_json, '$.own') IS NULL THEN summary ELSE json_extract(config_json, '$.own.summary') END AS summary,
     CASE WHEN ?2 IS NULL OR json_type(config_json, '$.own') IS NULL THEN findings_json ELSE json_extract(config_json, '$.own.findings') END AS findings,
     CASE WHEN ?2 IS NOT NULL AND json_type(config_json, '$.own.defectKeys') IS NOT NULL
@@ -42,10 +42,10 @@ export const PRIOR_REVIEWS = `SELECT rowid, verdict,
     AND (?2 IS NULL OR (runner_kind = ?2 AND model_id = ?3 AND effort IS ?4 AND speed IS ?5))
   ORDER BY created_at, rowid`;
 /** The commit the build or repair left before dispatch `?2` (by rowid): what a review of it was shown. */
-export const REVIEWED_COMMIT_BEFORE = `SELECT head_commit AS commitId FROM step_dispatches
+const REVIEWED_COMMIT_BEFORE = `SELECT head_commit AS commitId FROM step_dispatches
   WHERE run_id = ?1 AND head_commit IS NOT NULL AND rowid < ?2 ORDER BY created_at DESC, rowid DESC LIMIT 1`;
 /** The files repairs touched out of scope in this run after dispatch `?2` (`pipeline_events_run` seeks the run, the dispatch by its key). */
-export const SCOPE_WARNINGS_SINCE = `SELECT e.data_json AS data FROM pipeline_events AS e JOIN step_dispatches AS d ON d.id = e.dispatch_id
+const SCOPE_WARNINGS_SINCE = `SELECT e.data_json AS data FROM pipeline_events AS e JOIN step_dispatches AS d ON d.id = e.dispatch_id
   WHERE e.run_id = ?1 AND e.kind = 'repair_scope_warning' AND d.rowid > ?2 ORDER BY e.id`;
 
 interface PriorRow { rowid: number; verdict: ReviewVerdict; summary: string | null; findings: string | null; defectKeys: string | null }

@@ -383,7 +383,7 @@ function beating(now: () => number, heartbeat: () => void): () => void {
  * The dispatch shows `setup` only while a setup really runs (from `onStart`), so a build owing nothing never flickers.
  * With `grant` the caller already holds the `test` slot the setup runs in (a check).
  */
-export async function setUpBuild(
+async function setUpBuild(
   { conn, worktrees, now }: { readonly conn: SqlConnection; readonly worktrees: Pick<Worktrees, 'setUpIfPending'>; readonly now: () => number },
   build: Worktree, { dispatchId, signal, heartbeat }: Pick<StepContext, 'signal' | 'heartbeat'> & { readonly dispatchId: string }, grant?: LeaseGrant,
 ): Promise<void> {

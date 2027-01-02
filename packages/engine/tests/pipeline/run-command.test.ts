@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { processState } from '../_helpers/process-state';
 import { runCommand } from '../../src/pipeline/run-command';
-import { PYTEST_FAILED, VITEST_FAILED, VITEST_REPORT } from '../_helpers/run-command';
+import { CARGO_FAILED, GO_FAILED, PYTEST_FAILED, TAP_FAILED, VITEST_FAILED, VITEST_REPORT } from '../_helpers/run-command';
 import { Cgroup, checkBudget, contain, type ResourceBudget } from '../../src/pipeline/containment';
 import { sampleTree } from '../../src/pipeline/proc-metrics';
 import { excerptFailures, extractHighlights } from '../../src/pipeline/log-excerpt';
@@ -114,8 +114,11 @@ describe('failure capture', () => {
     expect(readFileSync(logPath, 'utf8')).toContain('FAILED test_totals.py::test_adds_tax');
   });
 
+  test.each([['go', GO_FAILED], ['cargo', CARGO_FAILED], ['TAP', TAP_FAILED]])('%s results are counted', async (_name, output) => {
+    expect((await runCommand({ command: prints(output, 1), cwd: dir })).counts).toEqual({ passed: 1, failed: 1 });
+  });
 
-test('a failed run whose summaries name no failure has no counts, never 0 failed', async () => {
+  test('a failed run whose summaries name no failure has no counts, never 0 failed', async () => {
     expect((await runCommand({ command: prints(VITEST_PASSED, 1), cwd: dir })).counts).toBeNull();
   });
 });
