@@ -1,9 +1,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test } from 'vitest';
-import { ACCENTS, TINTS } from './theme';
+import { ACCENTS, TINTS } from '../src/styles/theme';
 
-const css = readFileSync(resolve(__dirname, 'tokens.css'), 'utf8');
+const SRC = resolve(__dirname, '../src');
+const css = readFileSync(resolve(SRC, 'styles/tokens.css'), 'utf8');
 
 test('the root keeps the standard 16 px type scale, and every tint and accent the theme offers has its tokens, on the root and scoped', () => {
   expect(css).not.toMatch(/html\s*\{[^}]*font-size/);
@@ -355,10 +356,9 @@ test('StepRunner and S1StepTrack motion keyframes are defined and zeroed under r
   expect(css).toMatch(/\.runner-dock-out\s*\{[^}]*animation-duration:\s*var\(--runner-out\);[^}]*animation-fill-mode:\s*forwards;/);
 });
 
-/** Every shipped source file (tests excluded: they may name a retired class to prove it is gone), as `path` relative to `src/`. */
-const SRC = resolve(__dirname, '..');
+/** Every shipped source file, as `path` relative to `src/`. */
 const sources = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
-  .filter((path) => /\.(?:tsx?|css)$/.test(path) && !/\.test\.tsx?$/.test(path))
+  .filter((path) => /\.(?:tsx?|css)$/.test(path))
   .map((path) => ({ path, lines: readFileSync(resolve(SRC, path), 'utf8').split('\n') }));
 /** Where `pattern` matches in the sources under `scope`, as `path:line`; the test names the offenders when it fails. */
 const offenders = (pattern: RegExp, scope = (path: string) => !path.endsWith('.css')) =>

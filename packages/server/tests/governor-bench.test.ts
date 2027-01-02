@@ -10,10 +10,10 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { expect, test } from 'vitest';
-import { controlStore, testGovernor } from '../../tests/control/fixture';
-import { ResourceGovernor, type LeaseKind } from './governor';
-import { LeaseArbiter, MAX_WAITERS_PER_PROJECT } from './leases';
-import { parseCpuList, usableCpus, type HostPressure, type PressureReading } from './pressure';
+import { controlStore, testGovernor } from './control/fixture';
+import { ResourceGovernor, type LeaseKind } from '../src/control/governor';
+import { LeaseArbiter, MAX_WAITERS_PER_PROJECT } from '../src/control/leases';
+import { parseCpuList, usableCpus, type HostPressure, type PressureReading } from '../src/control/pressure';
 
 const RUN = 'run-bench' as RunId;
 const P99_LAG_MS = 25;

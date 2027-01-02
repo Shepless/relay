@@ -3,11 +3,11 @@ import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { commit, sh, tempRepo } from '../../tests/_helpers/git';
-import { guardBatch, MAX_MERGE_BATCH } from '../git/merge-batch';
-import { testProject } from '../../tests/_helpers/pipeline';
-import { checkGuardrails } from '../pipeline/project-check';
-import { reconcileOwners } from './reconcile';
+import { commit, sh, tempRepo } from './_helpers/git';
+import { guardBatch, MAX_MERGE_BATCH } from '../src/git/merge-batch';
+import { testProject } from './_helpers/pipeline';
+import { checkGuardrails } from '../src/pipeline/project-check';
+import { reconcileOwners } from '../src/guardrails/reconcile';
 
 vi.mock('node:child_process', { spy: true });
 

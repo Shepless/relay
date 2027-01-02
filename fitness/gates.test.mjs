@@ -50,10 +50,21 @@ const repoSources = new Map(readdirSync(join(ROOT, 'packages'), { recursive: tru
   .filter((path) => /^packages\/[^/]+\/src\/.*\.tsx?$/.test(path))
   .map((path) => [path, readFileSync(join(ROOT, path), 'utf8')]));
 
+/** Test files placed under a package's source folder; permanent tests belong in `packages/<pkg>/tests/`. */
+const testsUnderSource = (paths) => paths.filter((path) => /^packages\/[^/]+\/src\/(?:.*\/)?[^/]*\.(?:test|spec)\.[^/]+$/.test(path));
+
 /** Runs knip on a folder; fixtures sit outside the workspace, so they are checked with knip's defaults. */
 function knip(directory) {
   return spawnSync(KNIP, ['--directory', directory, '--no-progress', '--no-config-hints'], { encoding: 'utf8' });
 }
+
+test('no test file sits in a package source folder', () => {
+  const misplaced = ['packages/web/src/a.test.tsx', 'packages/engine/src/x/b.spec.js'];
+  const fine = ['packages/engine/tests/b.test.ts', 'packages/web/src/spec.ts', 'packages/web/src/test/helpers.ts'];
+  assert.deepEqual(testsUnderSource([...misplaced, ...fine]), misplaced);
+  const files = readdirSync(join(ROOT, 'packages'), { recursive: true }).map((file) => `packages/${file.replaceAll('\\', '/')}`);
+  assert.deepEqual(testsUnderSource(files), [], 'move these into the package tests folder');
+});
 
 test('Oxlint enforces the package order, keeps Node out of browser-safe production code and limits function complexity', () => {
   const layer = readFileSync(join(FIXTURES, 'layer-violation.ts'), 'utf8');

@@ -13,7 +13,7 @@ const TEST_FILE = /\.test\.tsx?$/;
  * ~16 s against ~13 s at 8 or 14, so 4 leaves the slots to the gates beside it (measurements in the slice's leaf-parity report).
  */
 const LEAF_WORKERS = 4;
-const GUARD = /^packages\/[a-z]+\/(?:src|tests)\/[\w./-]+\.test\.tsx?$/;
+const GUARD = /^packages\/[a-z]+\/tests\/[\w./-]+\.test\.tsx?$/;
 
 /**
  * The check-scope selection passed as `--scope=<json>` (`{ packages, guards }` or `{ docs }`, see check-scope.mjs), or

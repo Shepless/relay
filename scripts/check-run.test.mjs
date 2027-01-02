@@ -76,16 +76,16 @@ const scope = (value) => `--scope=${JSON.stringify(value)}`;
 const shape = (phase) => phase.map(({ script, weight, args }) => [script, weight, args]);
 
 test('a scoped check lints the selected packages and runs them in one pooled Vitest run within the worker slots', () => {
-  const [fast, slow] = checkPhases([scope({ packages: ['web'], guards: ['packages/web/src/styles/tokens.test.ts'] })], 3, 2);
+  const [fast, slow] = checkPhases([scope({ packages: ['web'], guards: ['packages/web/tests/tokens.test.ts'] })], 3, 2);
   assert.deepEqual(shape(fast), [
-    ['typecheck', 1, []], ['lint:paths', 1, ['packages/web', 'packages/web/src/styles/tokens.test.ts']], ['knip', 1, []],
+    ['typecheck', 1, []], ['lint:paths', 1, ['packages/web', 'packages/web/tests/tokens.test.ts']], ['knip', 1, []],
   ]);
   // Fitness runs even for web-only: its typed status scan over packages/web/src is the sliceStatusOf guard.
   assert.deepEqual(shape(slow), [['test', 3, ['--project=unit', '--maxWorkers=3', 'packages/web']], ['check:fitness', 2, []]]);
 });
 
 test('a guard outside the selected packages is added to the same Vitest run', () => {
-  const parity = 'packages/engine/src/tools/lead-parity.test.ts';
+  const parity = 'packages/engine/tests/lead-parity.test.ts';
   const [, slow] = checkPhases([scope({ packages: ['contract'], guards: [parity] })], 4, 2);
   assert.deepEqual(shape(slow), [
     ['test', 4, ['--project=unit', '--maxWorkers=4', 'packages/contract', parity]], ['check:fitness', 2, []],
@@ -124,14 +124,14 @@ test('a failed scoped gate keeps every started gate\'s output and skips the pool
 });
 
 const WEB = (name) => `packages/web/src/${name}`;
-const leafScope = (leaf, guards = [WEB('styles/tokens.test.ts')]) => scope({ packages: ['web'], guards, leaf });
+const leafScope = (leaf, guards = ['packages/web/tests/tokens.test.ts']) => scope({ packages: ['web'], guards, leaf });
 
-const TOKENS = WEB('styles/tokens.test.ts');
+const TOKENS = 'packages/web/tests/tokens.test.ts';
 
 test('a leaf web change runs changed-file lint, the web test type check, knip, fitness, related tests and guards together in one phase', () => {
-  const phases = checkPhases([leafScope([WEB('screens/Work.tsx'), WEB('screens/Work.test.tsx')])], 8, 4);
+  const phases = checkPhases([leafScope([WEB('screens/Work.tsx'), 'packages/web/tests/work.test.ts'])], 8, 4);
   assert.equal(phases.length, 1);
-  const leaf = [WEB('screens/Work.tsx'), WEB('screens/Work.test.tsx')];
+  const leaf = [WEB('screens/Work.tsx'), 'packages/web/tests/work.test.ts'];
   // The related run takes at most four of the grant's workers; the widened package run takes them all.
   assert.deepEqual(shape(phases[0]), [
     ['lint:paths', 1, [...leaf, TOKENS]], ['typecheck:tests:web', 1, []], ['knip', 1, []],
@@ -145,7 +145,7 @@ test('vitest related is given only the changed files, so a guard can never make 
   const gates = (leaf) => checkPhases([leafScope(leaf)], 3, 2)[0];
   const related = gates([WEB('a.ts')]).find((item) => item.script === 'test:related');
   assert.deepEqual(related.args, ['--maxWorkers=3', WEB('a.ts')]);
-  assert.ok(!gates([WEB('a.test.ts')]).some((item) => item.script === 'check:fitness'));
+  assert.ok(!gates(['packages/web/tests/a.test.ts']).some((item) => item.script === 'check:fitness'));
   const own = gates([TOKENS]);
   assert.deepEqual(own.find((item) => item.script === 'test:related').args.slice(1), [TOKENS]);
   assert.ok(!own.some((item) => item.script === 'test'));
@@ -202,9 +202,9 @@ const present = () => true;
 
 test('a changed-file list is turned into a scope: a leaf stays narrow, anything uncertain or absent is the full check', () => {
   const read = (text) => () => text;
-  const { argv: out } = withChangedScope(['--changed-list=/tmp/x'], read(NUL(WEB('a.ts'), WEB('a.test.ts'))), present);
+  const { argv: out } = withChangedScope(['--changed-list=/tmp/x'], read(NUL(WEB('a.ts'), 'packages/web/tests/a.test.ts')), present);
   assert.equal(out.length, 1);
-  assert.deepEqual(parseScope(out).leaf, [WEB('a.ts'), WEB('a.test.ts')]);
+  assert.deepEqual(parseScope(out).leaf, [WEB('a.ts'), 'packages/web/tests/a.test.ts']);
   // a removed or renamed source, a shared file, an empty list, an unreadable list and no list at all
   for (const [text, exists] of [[NUL(WEB('a.ts')), () => false], [NUL('package.json'), present], ['', present]]) {
     assert.deepEqual(withChangedScope(['--changed-list=/tmp/x'], read(text), exists).argv, [], text);
@@ -221,8 +221,8 @@ test('the scope mode names what ran and why, and its line is printed from the mo
   // a release verify passes the flag with no file
   assert.deepEqual(withChangedScope(['--changed-list='], unreadable, present).mode, { kind: 'full', reason: 'no changed list' });
   assert.deepEqual(withChangedScope([list], unreadable, present).mode, { kind: 'full', reason: 'changed list unreadable' });
-  assert.deepEqual(mode([list], NUL(WEB('a.ts'), WEB('a.test.ts'))), { kind: 'leaf', files: [WEB('a.ts'), WEB('a.test.ts')] });
-  assert.deepEqual(mode([list], NUL('packages/engine/src/pipeline/runner.test.ts', 'packages/server/src/http.test.ts')), { kind: 'related', files: ['packages/engine/src/pipeline/runner.test.ts', 'packages/server/src/http.test.ts'], packages: ['engine', 'server'] });
+  assert.deepEqual(mode([list], NUL(WEB('a.ts'), 'packages/web/tests/a.test.ts')), { kind: 'leaf', files: [WEB('a.ts'), 'packages/web/tests/a.test.ts'] });
+  assert.deepEqual(mode([list], NUL('packages/engine/tests/pipeline/runner.test.ts', 'packages/server/tests/http.test.ts')), { kind: 'related', files: ['packages/engine/tests/pipeline/runner.test.ts', 'packages/server/tests/http.test.ts'], packages: ['engine', 'server'] });
   assert.deepEqual(mode([list], NUL('packages/engine/src/main.ts')), { kind: 'packages', packages: ['engine', 'server'] });
   assert.equal(scopeLine({ kind: 'related', files: ['a', 'b'], packages: ['engine'] }), 'scope: related (2 files in engine)');
   assert.deepEqual(mode([list], NUL('package.json')), { kind: 'full', reason: 'selection is full' });
@@ -308,7 +308,7 @@ test('every package test file is type-checked by exactly one of the Node and Web
 });
 
 const REL = (pkg, name) => `packages/${pkg}/src/${name}`;
-const PARITY = REL('engine', 'tools/lead-parity.test.ts');
+const PARITY = 'packages/engine/tests/lead-parity.test.ts';
 const relatedScope = (packages, related, guards = []) => scope({ packages, guards, related });
 
 test('a backend related run builds Node bundles, type checks, lints the files, then runs related tests, guards and fitness', () => {

@@ -13,8 +13,8 @@ import { availableParallelism } from 'node:os';
  * one file at a time in a Vitest project of their own (vitest.config.ts), in the check's last phase (check-run.mjs).
  */
 export const BENCH_TESTS = [
-  'packages/server/src/control/m43-governor-bench.test.ts',
-  'packages/engine/src/guardrails/performance.test.ts',
+  'packages/server/tests/governor-bench.test.ts',
+  'packages/engine/tests/guardrails-performance.test.ts',
 ];
 
 const MIN_DEFAULT = 2;

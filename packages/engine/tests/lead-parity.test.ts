@@ -11,23 +11,23 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { commit, sh, tempRepo, testWorktrees } from '../../tests/_helpers/git';
-import { readGuide } from '../guardrails/guides';
-import { JobCaller } from '../pipeline/remote';
-import { settingsHandlers } from '../views/settings-handlers';
-import { ReminderEngine } from '../pipeline/reminders';
-import { ProjectIntegrationsStore } from '../integrations/registry';
-import { projectSources } from '../integrations/sources';
-import { scriptedAdapters, testProject, testRunner, workflow } from '../../tests/_helpers/pipeline';
-import { writeMove } from '../pipeline/fsm';
-import { checksSignOffHold } from '../pipeline/acceptance-gate';
-import type { Snapshots } from '../views/session';
-import { composeTools } from './actions';
-import { externalTools } from './external-tools';
-import { assembleLeadTools } from './lead-tools';
-import { HostBridge } from './preview';
-import { ToolServer } from './server';
-import { verdictTool } from './verdict';
+import { commit, sh, tempRepo, testWorktrees } from './_helpers/git';
+import { readGuide } from '../src/guardrails/guides';
+import { JobCaller } from '../src/pipeline/remote';
+import { settingsHandlers } from '../src/views/settings-handlers';
+import { ReminderEngine } from '../src/pipeline/reminders';
+import { ProjectIntegrationsStore } from '../src/integrations/registry';
+import { projectSources } from '../src/integrations/sources';
+import { scriptedAdapters, testProject, testRunner, workflow } from './_helpers/pipeline';
+import { writeMove } from '../src/pipeline/fsm';
+import { checksSignOffHold } from '../src/pipeline/acceptance-gate';
+import type { Snapshots } from '../src/views/session';
+import { composeTools } from '../src/tools/actions';
+import { externalTools } from '../src/tools/external-tools';
+import { assembleLeadTools } from '../src/tools/lead-tools';
+import { HostBridge } from '../src/tools/preview';
+import { ToolServer } from '../src/tools/server';
+import { verdictTool } from '../src/tools/verdict';
 
 /** Every RPC reached on a boundary, in order, with what it was asked: a tool's are those added while it runs. */
 const reached = vi.hoisted(() => [] as { name: string; input?: unknown }[]);
@@ -40,25 +40,25 @@ const recorded = vi.hoisted(() => <T extends object>(handlers: T): T =>
       return (...args: unknown[]) => (reached.push({ name: String(name), input: args[0] }), (handler as (...a: unknown[]) => unknown)(...args));
     },
   }));
-vi.mock('../views/project-handlers', async (original) => {
-  const real = await original<typeof import('../views/project-handlers')>();
+vi.mock('../src/views/project-handlers', async (original) => {
+  const real = await original<typeof import('../src/views/project-handlers')>();
   return {
     ...real,
     projectHandlers: (...args: Parameters<typeof real.projectHandlers>) => recorded(real.projectHandlers(...args)),
   };
 });
-vi.mock('../views/settings-handlers', async (original) => {
-  const real = await original<typeof import('../views/settings-handlers')>();
+vi.mock('../src/views/settings-handlers', async (original) => {
+  const real = await original<typeof import('../src/views/settings-handlers')>();
   return { ...real, settingsHandlers: (...args: Parameters<typeof real.settingsHandlers>) => recorded(real.settingsHandlers(...args)) };
 });
 
-vi.mock('../views/onboarding-handlers', async (original) => {
-  const real = await original<typeof import('../views/onboarding-handlers')>();
+vi.mock('../src/views/onboarding-handlers', async (original) => {
+  const real = await original<typeof import('../src/views/onboarding-handlers')>();
   return { onboardingHandlers: (...args: Parameters<typeof real.onboardingHandlers>) => recorded(real.onboardingHandlers(...args)) };
 });
 
-vi.mock('../views/setup-handlers', async (original) => {
-  const real = await original<typeof import('../views/setup-handlers')>();
+vi.mock('../src/views/setup-handlers', async (original) => {
+  const real = await original<typeof import('../src/views/setup-handlers')>();
   return { setupHandlers: (...args: Parameters<typeof real.setupHandlers>) => recorded(real.setupHandlers(...args)) };
 });
 

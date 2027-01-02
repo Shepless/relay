@@ -10,6 +10,6 @@
     "types": ["node"],
     "jsx": "react-jsx"
   },
-  "include": ["packages/web/src/**/*.test.ts", "packages/web/src/**/*.test.tsx", "packages/web/tests/**/*.test.ts", "packages/web/tests/**/*.test.tsx", "packages/web/vite.config.ts"],
+  "include": ["packages/web/tests/**/*.test.ts", "packages/web/vite.config.ts"],
   "references": [{ "path": "packages/contract" }, { "path": "packages/web" }]
 }
