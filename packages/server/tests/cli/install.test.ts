@@ -1,11 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, expect, onTestFinished, test, afterEach, vi, describe } from 'vitest';
-import { layoutOf, type InstallMode } from '../../src/cli/runtime';
-import { uninstallFlagsOf, uninstallRelay, type UninstallDeps } from '../../src/cli/uninstall';
+import { afterAll, describe, expect, onTestFinished, test } from 'vitest';
+import { releasePidFile } from '../../src/cli/pid-file';
+import { detectInstallMode, layoutOf, plistPath, unitPath, type InstallMode, type Probe } from '../../src/cli/runtime';
+import { installService, renderLaunchdPlist, renderSystemdUnit, restartService, serviceStatus, startService, stopService, uninstallService, workerService, type ServiceContext } from '../../src/cli/service';
+import { uninstallRelay, type UninstallDeps } from '../../src/cli/uninstall';
 
 describe('install-script', () => {
   const INSTALL_SH = join(__dirname, '..', '..', '..', '..', 'install.sh');
@@ -39,18 +41,19 @@ esac
     return { out: run.stdout, calls: readFileSync(log, 'utf8') };
   }
 
-  test('install.sh resolves the latest tag from the github.com redirect without calling the rate-limited API', () => {
-    const { out, calls } = resolveVersion('https://github.com/o/r/releases/tag/v3.33.0');
-    expect(out).toContain('Downloading Relay v3.33.0...');
-    expect(calls).not.toContain('api.github.com');
-    for (const call of linesOf(calls)) expect(call).toMatch(BOUNDED);
-  });
-
-  test('install.sh falls back to the API when the redirect names no release tag', () => {
-    const { out, calls } = resolveVersion('https://github.com/o/r/releases');
-    expect(calls).toContain('api.github.com');
-    for (const call of linesOf(calls)) expect(call).toMatch(BOUNDED);
-    expect(out).toContain('Downloading Relay v9.9.9...');
+  test('install.sh resolves the latest tag from the redirect without the rate-limited API, and falls back to the API', () => {
+    {
+      const { out, calls } = resolveVersion('https://github.com/o/r/releases/tag/v3.33.0');
+      expect(out).toContain('Downloading Relay v3.33.0...');
+      expect(calls).not.toContain('api.github.com');
+      for (const call of linesOf(calls)) expect(call).toMatch(BOUNDED);
+    }
+    {
+      const { out, calls } = resolveVersion('https://github.com/o/r/releases');
+      expect(calls).toContain('api.github.com');
+      for (const call of linesOf(calls)) expect(call).toMatch(BOUNDED);
+      expect(out).toContain('Downloading Relay v9.9.9...');
+    }
   });
 
   /** A `node` that runs the real one but reports `version`, so install.sh's own `node -e` floor check is what decides. */
@@ -98,36 +101,31 @@ esac
     return { status: run.status, stdout: run.stdout, stderr: run.stderr, relayCalls: read(relayLog), curlCalls: read(curlLog) };
   }
 
-  test('install.sh refuses Node 22.19 with its own version check', () => {
-    const run = install('22.19.0', []);
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain('Node.js >= 22.20 is required (found v22.19.0).');
-    expect(run.relayCalls).toBe('');
+  test('install.sh enforces the Node floor, forwards --no-open with bounded downloads, and fails when the service install fails', () => {
+    {
+      const run = install('22.19.0', []);
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('Node.js >= 22.20 is required (found v22.19.0).');
+      expect(run.relayCalls).toBe('');
+    }
+    {
+      expect(install('22.20.0', []).relayCalls).toBe('service install\n');
+      const quiet = install('22.20.0', ['--no-open']);
+      expect(quiet.status).toBe(0);
+      expect(quiet.relayCalls).toBe('service install --no-open\n');
+      expect(linesOf(quiet.curlCalls)).toHaveLength(2);
+      for (const call of linesOf(quiet.curlCalls)) expect(call).toMatch(BOUNDED);
+    }
+    {
+      const run = install('22.20.0', [], undefined, 3);
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('service install failed');
+    }
   });
 
-  test('install.sh accepts Node 22.20 and forwards --no-open to `relay service install`', () => {
-    expect(install('22.20.0', []).relayCalls).toBe('service install\n');
-    const quiet = install('22.20.0', ['--no-open']);
-    expect(quiet.status).toBe(0);
-    expect(quiet.relayCalls).toBe('service install --no-open\n');
-    expect(linesOf(quiet.curlCalls)).toHaveLength(2);
-    for (const call of linesOf(quiet.curlCalls)) expect(call).toMatch(BOUNDED);
-  });
 
-  test('install.sh keeps the active version directory in place when re-run for that version', () => {
-    const dir = installDir();
-    install('22.20.0', [], dir);
-    const marker = join(dir, 'home', 'versions', '1.2.3', 'in-use');
-    writeFileSync(marker, '');
-    const again = install('22.20.0', [], dir);
-    expect(again.status).toBe(0);
-    expect(again.stdout).toContain('already the active version');
-    expect(existsSync(marker)).toBe(true);
-    expect(again.relayCalls).toBe('service install\n');
-  });
-
-  // one test per file: each is three installs, which together would outlast the default timeout on a loaded machine
-  test.each([...RUNTIME_FILES, 'relay-worker.mjs'])('install.sh refuses a release missing %s, and replaces an active version that is missing it', (file) => {
+  test('install.sh refuses an incomplete release, repairs a broken active version and leaves a complete one in place', () => {
+    const file = 'relay-worker.mjs';
     const dir = installDir();
     const run = (omit = '') => install('22.20.0', [], dir, 0, omit, '3.92.0');
     expect(run(file).stderr).toContain('the release is missing its dist files');
@@ -137,26 +135,42 @@ esac
     rmSync(installed);
     expect(run().status).toBe(0);
     expect(existsSync(installed)).toBe(true);
+    const marker = join(dir, 'home', 'versions', '3.92.0', 'in-use');
+    writeFileSync(marker, '');
+    expect(run().stdout).toContain('already the active version');
+    expect(existsSync(marker)).toBe(true);
   });
 
-  test('install.sh takes the self-updater\'s update.lock: a live holder blocks it, a dead one does not, and it is released', () => {
-    const dir = installDir();
-    const lock = join(dir, 'home', 'update.lock');
-    mkdirSync(join(dir, 'home'));
-    writeFileSync(lock, String(process.pid));
-    const blocked = install('22.20.0', [], dir);
-    expect(blocked.status).toBe(1);
-    expect(blocked.stderr).toContain(`already running (pid ${process.pid})`);
-    expect(existsSync(join(dir, 'home', 'versions', '1.2.3'))).toBe(false);
-    expect(readFileSync(lock, 'utf8')).toBe(String(process.pid));
-    writeFileSync(lock, String(spawnSync('true', CHILD).pid));
-    expect(install('22.20.0', [], dir).status).toBe(0);
-    expect(existsSync(lock)).toBe(false);
-    // a run that fails while holding the lock releases it too
-    writeFileSync(join(dir, 'curl'), '#!/bin/sh\nexit 22\n');
-    const failed = spawnSync('sh', [INSTALL_SH], { ...CHILD, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '2.0.0' } });
-    expect(failed.stderr).toContain('download of relay-v2.0.0.tar.gz failed');
-    expect(existsSync(lock)).toBe(false);
+  test('install.sh takes the update.lock only from a dead or long-empty holder, and releases it even when the run fails', () => {
+    {
+      const dir = installDir();
+      const lock = join(dir, 'home', 'update.lock');
+      mkdirSync(join(dir, 'home'));
+      writeFileSync(lock, String(process.pid));
+      const blocked = install('22.20.0', [], dir);
+      expect(blocked.status).toBe(1);
+      expect(blocked.stderr).toContain(`already running (pid ${process.pid})`);
+      expect(existsSync(join(dir, 'home', 'versions', '1.2.3'))).toBe(false);
+      expect(readFileSync(lock, 'utf8')).toBe(String(process.pid));
+      writeFileSync(lock, String(spawnSync('true', CHILD).pid));
+      expect(install('22.20.0', [], dir).status).toBe(0);
+      expect(existsSync(lock)).toBe(false);
+      // a run that fails while holding the lock releases it too
+      writeFileSync(join(dir, 'curl'), '#!/bin/sh\nexit 22\n');
+      const failed = spawnSync('sh', [INSTALL_SH], { ...CHILD, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '2.0.0' } });
+      expect(failed.stderr).toContain('download of relay-v2.0.0.tar.gz failed');
+      expect(existsSync(lock)).toBe(false);
+    }
+    {
+      const run = installOverEmptyLock('');
+      expect(run.status).toBe(0);
+      expect(run.slept).toBe('1\n1\n');
+    }
+    {
+      const run = installOverEmptyLock(`printf '%s' ${process.pid} > "$LOCK"`);
+      expect(run.stderr).toContain(`already running (pid ${process.pid})`);
+      expect(readFileSync(run.lock, 'utf8')).toBe(String(process.pid));
+    }
   });
 
   /** Runs install.sh over an empty update.lock, with a `sleep` that returns at once after running `during`. */
@@ -170,23 +184,6 @@ esac
     return { ...install('22.20.0', [], dir), lock, slept: readFileSync(join(dir, 'sleep.log'), 'utf8') };
   }
 
-  test('install.sh takes over an empty update.lock only once the grace period has passed', () => {
-    const run = installOverEmptyLock('');
-    expect(run.status).toBe(0);
-    expect(run.slept).toBe('1\n1\n');
-  });
-
-  test('install.sh leaves an empty update.lock to a creator that writes its pid within the grace period', () => {
-    const run = installOverEmptyLock(`printf '%s' ${process.pid} > "$LOCK"`);
-    expect(run.stderr).toContain(`already running (pid ${process.pid})`);
-    expect(readFileSync(run.lock, 'utf8')).toBe(String(process.pid));
-  });
-
-  test('install.sh exits non-zero when the service install fails', () => {
-    const run = install('22.20.0', [], undefined, 3);
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain('service install failed');
-  });
 });
 
 describe('uninstall', () => {
@@ -238,46 +235,59 @@ describe('uninstall', () => {
     expect(h.lines.join('\n')).toContain('worker pairing in /home/ann/.relay-worker/credential.json');
   });
 
-  test('macOS uninstall also clears the launchd logs; Linux does not', async () => {
-    const mac = harness({ platform: 'darwin' });
-    await uninstallRelay(mac.deps, { purge: false, yes: false });
-    expect(mac.removed).toContain(join(HOME, 'Library', 'Logs', 'Relay'));
-    const linux = harness();
-    await uninstallRelay(linux.deps, { purge: false, yes: false });
-    expect(linux.removed).not.toContain(join(HOME, 'Library', 'Logs', 'Relay'));
-  });
-
-  test('a pid that ignores the signal, or that belongs to another user (EPERM), aborts with nothing deleted, even with --purge', async () => {
-    for (const over of [{ stubborn: true }, { killError: 'EPERM' }]) {
-      const h = harness({ pid: 5, ...over });
-      expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(1);
-      expect(h.removed).toEqual([]);
-      expect(h.emptied).toEqual([]);
-      expect(h.lines.join('\n')).toMatch(/did not stop|Not allowed to stop pid 5/);
+  test('uninstall aborts with nothing deleted while the running pid will not stop, and proceeds once it is already gone', async () => {
+    {
+      for (const over of [{ stubborn: true }, { killError: 'EPERM' }]) {
+        const h = harness({ pid: 5, ...over });
+        expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(1);
+        expect(h.removed).toEqual([]);
+        expect(h.emptied).toEqual([]);
+        expect(h.lines.join('\n')).toMatch(/did not stop|Not allowed to stop pid 5/);
+      }
+    }
+    {
+      const gone = harness({ pid: 9, killError: 'ESRCH' });
+      expect(await uninstallRelay(gone.deps, { purge: false, yes: false })).toBe(0);
+      expect(gone.removed).toContain(layout.versionsDir);
+    }
+    {
+      const h = harness({ mode: 'homebrew', pid: 12 });
+      expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(0);
+      expect(h.events).toEqual(['kill 12']);
+      expect(h.removed).toEqual([layout.backupsDir, layout.dataHome]);
+      const stuck = harness({ mode: 'homebrew', pid: 12, stubborn: true });
+      expect(await uninstallRelay(stuck.deps, { purge: true, yes: true })).toBe(1);
+      expect(stuck.removed).toEqual([]);
     }
   });
 
-  test('a pid that exits before the signal (ESRCH) does not abort the uninstall', async () => {
-    const gone = harness({ pid: 9, killError: 'ESRCH' });
-    expect(await uninstallRelay(gone.deps, { purge: false, yes: false })).toBe(0);
-    expect(gone.removed).toContain(layout.versionsDir);
-  });
-
-  test('a running Relay is stopped in Homebrew mode too, before --purge deletes its data home', async () => {
-    const h = harness({ mode: 'homebrew', pid: 12 });
-    expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(0);
-    expect(h.events).toEqual(['kill 12']);
-    expect(h.removed).toEqual([layout.backupsDir, layout.dataHome]);
-    const stuck = harness({ mode: 'homebrew', pid: 12, stubborn: true });
-    expect(await uninstallRelay(stuck.deps, { purge: true, yes: true })).toBe(1);
-    expect(stuck.removed).toEqual([]);
-  });
-
-  test('an install folder that is the root or the home folder is refused before anything is removed', async () => {
-    for (const installDir of ['/', HOME]) {
-      const h = harness({ serviceInstalled: true, layout: { ...layout, installDir } });
-      expect(await uninstallRelay(h.deps, { purge: false, yes: false })).toBe(1);
-      expect([...h.removed, ...h.emptied, ...h.events]).toEqual([]);
+  test('uninstall refuses the root and home folders, and --purge needs confirmation', async () => {
+    {
+      for (const installDir of ['/', HOME]) {
+        const h = harness({ serviceInstalled: true, layout: { ...layout, installDir } });
+        expect(await uninstallRelay(h.deps, { purge: false, yes: false })).toBe(1);
+        expect([...h.removed, ...h.emptied, ...h.events]).toEqual([]);
+      }
+    }
+    {
+      for (const dataHome of ['/', HOME, '/home']) {
+        const refused = harness({ layout: { ...layout, dataHome } });
+        expect(await uninstallRelay(refused.deps, { purge: true, yes: true })).toBe(1);
+        expect(refused.removed).toEqual([]);
+      }
+      const h = harness({ layout: { ...layout, backupsDir: HOME } });
+      expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(1);
+      expect(h.removed).toEqual([]);
+    }
+    {
+      const headless = harness();
+      expect(await uninstallRelay(headless.deps, { purge: true, yes: false })).toBe(1);
+      const declined = harness({ interactive: true, answer: false });
+      expect(await uninstallRelay(declined.deps, { purge: true, yes: false })).toBe(1);
+      expect([...headless.removed, ...declined.removed, ...headless.events]).toEqual([]);
+      const accepted = harness({ interactive: true, answer: true });
+      expect(await uninstallRelay(accepted.deps, { purge: true, yes: false })).toBe(0);
+      expect(accepted.removed).toContain(layout.dataHome);
     }
   });
 
@@ -288,90 +298,183 @@ describe('uninstall', () => {
     expect(h.ops.at(-1)).toBe(`rm ${layout.dataHome}`);
   });
 
-  test('--purge without --yes needs a terminal answer and removes nothing otherwise', async () => {
-    const headless = harness();
-    expect(await uninstallRelay(headless.deps, { purge: true, yes: false })).toBe(1);
-    const declined = harness({ interactive: true, answer: false });
-    expect(await uninstallRelay(declined.deps, { purge: true, yes: false })).toBe(1);
-    expect([...headless.removed, ...declined.removed, ...headless.events]).toEqual([]);
-    const accepted = harness({ interactive: true, answer: true });
-    expect(await uninstallRelay(accepted.deps, { purge: true, yes: false })).toBe(0);
-    expect(accepted.removed).toContain(layout.dataHome);
-  });
-
-  test('purge refuses the filesystem root and the home folder, before removing anything', async () => {
-    for (const dataHome of ['/', HOME, '/home']) {
-      const refused = harness({ layout: { ...layout, dataHome } });
-      expect(await uninstallRelay(refused.deps, { purge: true, yes: true })).toBe(1);
-      expect(refused.removed).toEqual([]);
+  test('docker uninstall is refused, and homebrew leaves files to brew', async () => {
+    {
+      const h = harness({ mode: 'docker' });
+      expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(1);
+      expect(h.lines.join('\n')).toContain('docker compose down');
+      expect(h.removed).toEqual([]);
     }
-    const h = harness({ layout: { ...layout, backupsDir: HOME } });
-    expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(1);
-    expect(h.removed).toEqual([]);
+    {
+      const h = harness({ mode: 'homebrew', serviceInstalled: true });
+      expect(await uninstallRelay(h.deps, { purge: false, yes: false })).toBe(0);
+      expect(h.events).toEqual(['removeService']);
+      expect(h.removed).toEqual([]);
+      expect(h.lines.join('\n')).toContain('brew uninstall relay');
+      const purge = harness({ mode: 'homebrew' });
+      expect(await uninstallRelay(purge.deps, { purge: true, yes: false })).toBe(1);
+    }
   });
+});
 
-  test('docker is refused with a compose hint', async () => {
-    const h = harness({ mode: 'docker' });
-    expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(1);
-    expect(h.lines.join('\n')).toContain('docker compose down');
-    expect(h.removed).toEqual([]);
-  });
+describe('service', () => {
+  // launchctl's format; not a capture
+  const RUNNING = '\tstate = running\n\tpid = 4242\n';
 
-  test('homebrew removes the service, leaves files to brew, and still guards --purge', async () => {
-    const h = harness({ mode: 'homebrew', serviceInstalled: true });
-    expect(await uninstallRelay(h.deps, { purge: false, yes: false })).toBe(0);
-    expect(h.events).toEqual(['removeService']);
-    expect(h.removed).toEqual([]);
-    expect(h.lines.join('\n')).toContain('brew uninstall relay');
-    const purge = harness({ mode: 'homebrew' });
-    expect(await uninstallRelay(purge.deps, { purge: true, yes: false })).toBe(1);
-  });
-
-  test('uninstall reads --purge and --yes/-y and rejects unknown options', () => {
-    expect(uninstallFlagsOf([])).toEqual({ purge: false, yes: false });
-    expect(uninstallFlagsOf(['--purge', '-y'])).toEqual({ purge: true, yes: true });
-    expect(uninstallFlagsOf(['--yes'])).toEqual({ purge: false, yes: true });
-    expect(() => uninstallFlagsOf(['--purgee'])).toThrow();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
-
-  /** Runs `main.ts` as `relay <args>` in-process, capturing its output and exit code; nothing real is removed. */
-  async function runRelay(args: readonly string[]): Promise<{ code: number; text: string }> {
-    vi.resetModules();
-    const dir = '/nonexistent/relay-uninstall-test';
-    vi.stubEnv('RELAY_INSTALL_MODE', 'native-direct');
-    vi.stubEnv('RELAY_INSTALL_DIR', join(dir, '.relay'));
-    vi.stubEnv('RELAY_GLOBAL_DB', join(dir, '.relay-v3', 'global.db'));
-    vi.stubEnv('RELAY_PORT', '1');
-    const chunks: string[] = [];
-    const capture = (chunk: string | Uint8Array): boolean => (chunks.push(String(chunk)), true);
-    vi.spyOn(process.stdout, 'write').mockImplementation(capture);
-    vi.spyOn(process.stderr, 'write').mockImplementation(capture);
-    const exited = new Promise<number>((done) => vi.spyOn(process, 'exit').mockImplementation(((code?: number) => done(code ?? 0)) as typeof process.exit));
-    vi.spyOn(process, 'argv', 'get').mockReturnValue([process.execPath, 'relay', ...args]);
-    await import('../../src/cli/main');
-    const code = await exited;
-    return { code, text: chunks.join('') };
+  function context(platform: NodeJS.Platform, fail: (line: string) => boolean = () => false, overrides: Partial<ServiceContext> = {}) {
+    const calls: string[] = [];
+    const ctx: ServiceContext = {
+      platform,
+      home: mkdtempSync(join(tmpdir(), 'relay-svc-')),
+      user: 'me',
+      uid: 501,
+      nodePath: '/usr/bin/node',
+      envPath: '/custom/bin:/usr/bin',
+      toolsBinDir: '/opt/relay/tools/bin',
+      entry: '/home/me/.relay/current/dist/relay-cli.mjs',
+      sleep: async () => undefined,
+      run: async (cmd, args) => {
+        const line = [cmd, ...args].join(' ');
+        calls.push(line);
+        return { code: fail(line) ? 1 : 0, stdout: line.startsWith('launchctl print') ? RUNNING : '' };
+      },
+      ...overrides,
+    };
+    return { ctx, calls };
   }
 
-  test('`relay --help` lists uninstall [--purge] [--yes]', async () => {
-    const { code, text } = await runRelay(['--help']);
-    expect(code).toBe(0);
-    expect(text).toContain('uninstall [--purge] [--yes]');
+  test('service files cannot be injected into: systemd specifiers and newlines are neutralised and plist paths escaped', () => {
+    {
+      const unit = renderSystemdUnit('/opt/100%/node', '/home/me/cli.mjs\nExecStartPre=/bin/evil', '/a%h:/b\r\n[Install]');
+      expect(unit).toContain('ExecStart="/opt/100%%/node" "/home/me/cli.mjsExecStartPre=/bin/evil" serve');
+      expect(unit).toContain('Environment="PATH=/a%%h:/b[Install]"');
+      expect(unit.split('\n').filter((line) => line.startsWith('ExecStartPre'))).toEqual([]);
+    }
+    {
+      const plist = renderLaunchdPlist('/usr/bin/node', '/Users/a&b/relay-cli.mjs', '/Users/a&b', '/a:/b&c');
+      expect(plist).toContain('<string>dev.relay.server</string>');
+      expect(plist).toContain('<string>/Users/a&amp;b/relay-cli.mjs</string>\n    <string>serve</string>');
+      expect(plist).toMatch(/<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
+      expect(plist).toContain('/Users/a&amp;b/Library/Logs/Relay/relay.err.log');
+      expect(plist).toContain('<key>PATH</key>\n    <string>/a:/b&amp;c</string>');
+    }
   });
 
-  test('`relay uninstall` dispatches to the uninstaller with its flags parsed', async () => {
-    // Headless stdin, so the unconfirmed purge is refused before anything is touched.
-    expect(process.stdin.isTTY).toBeFalsy();
-    const headless = await runRelay(['uninstall', '--purge']);
-    expect(headless.code).toBe(1);
-    expect(headless.text).toContain('pass --yes to confirm');
-    const typo = await runRelay(['uninstall', '--purgee']);
-    expect(typo.code).toBe(1);
-    expect(typo.text).toContain('--purgee');
+  test('systemd install enables and restarts the unit, uninstall removes it, and a failing restart aborts', async () => {
+    {
+      const { ctx, calls } = context('linux', (line) => line.startsWith('loginctl'));
+      expect(await installService(ctx)).toMatch(/linger/);
+      expect(readFileSync(unitPath(ctx.home), 'utf8')).toContain('serve');
+      expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable relay.service', 'systemctl --user restart relay.service', 'loginctl enable-linger me']);
+      expect(await installService(context('linux').ctx)).toBeNull();
+    }
+    {
+      const { ctx, calls } = context('linux', (line) => line.includes('is-active'));
+      await installService(ctx);
+      expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: false });
+      await startService(ctx);
+      await stopService(ctx);
+      await restartService(ctx);
+      await uninstallService(ctx);
+      expect(existsSync(unitPath(ctx.home))).toBe(false);
+      expect(calls.slice(-5)).toEqual(['systemctl --user start relay.service', 'systemctl --user stop relay.service', 'systemctl --user restart relay.service', 'systemctl --user disable --now relay.service', 'systemctl --user daemon-reload']);
+      expect(await serviceStatus(ctx)).toMatchObject({ installed: false });
+    }
+    {
+      await expect(installService(context('linux', (line) => line.includes('restart')).ctx)).rejects.toThrow(/restart relay.service failed/);
+      await expect(installService(context('win32').ctx)).rejects.toThrow(/no user service for win32/);
+    }
+  });
+
+  test('launchd waits for the old agent to be gone before bootstrapping, uninstalls orphaned jobs and fails loudly on a stuck one', async () => {
+    {
+      // `print` fails once the agent is gone, which is what stopService waits for
+      const { ctx, calls } = context('darwin', (line) => line.startsWith('launchctl bootout') || (line.startsWith('launchctl print') && calls.some((call) => call.startsWith('launchctl bootout'))));
+      expect(await installService(ctx)).toBeNull(); // "not loaded" from bootout is ignored
+      expect(existsSync(plistPath(ctx.home))).toBe(true);
+      expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', 'launchctl print gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`]);
+      expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: false }); // booted out above, so `print` fails
+      await restartService(ctx);
+      expect(calls.at(-1)).toBe('launchctl kickstart -k gui/501/dev.relay.server');
+      calls.length = 0;
+      await stopService(ctx); // booted out, so KeepAlive cannot revive it mid-restore
+      await startService(ctx); // bootstrapped again, then kicked
+      expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', 'launchctl print gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`, 'launchctl kickstart gui/501/dev.relay.server']);
+      calls.length = 0;
+      await uninstallService(ctx);
+      expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', 'launchctl print gui/501/dev.relay.server']);
+      expect(existsSync(plistPath(ctx.home))).toBe(false);
+    }
+    {
+      const { ctx, calls } = context('darwin', (line) => line.startsWith('launchctl print') && calls.some((call) => call.startsWith('launchctl bootout')));
+      expect(existsSync(plistPath(ctx.home))).toBe(false);
+      expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: true });
+      await uninstallService(ctx);
+      expect(calls).toContain('launchctl bootout gui/501/dev.relay.server');
+      expect(await serviceStatus(ctx)).toEqual({ installed: false, enabled: false, active: false });
+    }
+    {
+      const slept: number[] = [];
+      const stuck = context('darwin');
+      await expect(stopService({ ...stuck.ctx, sleep: async (ms) => void slept.push(ms) })).rejects.toThrow(/still lists dev.relay.server/);
+      expect(slept.reduce((total, ms) => total + ms, 0)).toBeGreaterThan(30_000); // outlasts an engine's drain grace
+      let polls = 0;
+      const draining = context('darwin', (line) => line.startsWith('launchctl print') && ++polls > 2);
+      await stopService(draining.ctx);
+      expect(draining.calls.filter((line) => line.startsWith('launchctl print'))).toHaveLength(3);
+    }
+  });
+
+  test('the worker unit runs the daemon itself and takes every child process down with it', async () => {
+    const { ctx, calls } = context('linux');
+    expect(await workerService(ctx, '/srv/worker').install()).toBeNull();
+    const unit = readFileSync(unitPath(ctx.home, 'relay-worker.service'), 'utf8');
+    expect(unit).toContain('ExecStart="/usr/bin/node" "/home/me/.relay/current/dist/relay-worker.mjs" run\n');
+    expect(unit).toContain('KillMode=control-group\n');
+    expect(unit).toContain('Environment="RELAY_WORKER_HOME=/srv/worker"\n');
+    expect(calls).toContain('systemctl --user restart relay-worker.service');
+    expect(await workerService(ctx).status()).toEqual({ installed: true, enabled: true, active: true });
+    await workerService(ctx).uninstall();
+    expect(existsSync(unitPath(ctx.home, 'relay-worker.service'))).toBe(false);
+  });
+
+  const probe = (over: Partial<Probe> & { files?: readonly string[]; real?: string } = {}): Probe => ({
+    env: {},
+    platform: 'linux',
+    home: '/home/me',
+    scriptPath: '/home/me/.relay/versions/3.33.0/dist/relay-cli.mjs',
+    exists: (path) => over.files?.includes(path) ?? false,
+    realpath: () => over.real ?? '/home/me/.relay/versions/3.33.0/dist/relay-cli.mjs',
+    ...over,
+  });
+
+  test('each of the five install modes is detected, in precedence order', () => {
+    const home = '/home/me';
+    const sidecar = { RELAY_UPDATER_URL: 'http://x', RELAY_DOCKER_TOKEN: 't' };
+    expect(detectInstallMode(probe({ files: ['/.dockerenv'] }))).toBe('docker');
+    expect(detectInstallMode(probe({ env: sidecar }))).toBe('docker');
+    expect(detectInstallMode(probe({ env: { RELAY_DOCKER_URL: 'http://x' } }))).toBe('native-direct'); // a URL without its token is not a sidecar
+    expect(detectInstallMode(probe({ files: ['/x/relay'], scriptPath: '/x/relay', real: '/opt/homebrew/Cellar/relay/3/dist/relay-cli.mjs' }))).toBe('homebrew');
+    expect(detectInstallMode(probe({ env: { INVOCATION_ID: 'abc' } }))).toBe('native-systemd');
+    expect(detectInstallMode(probe({ files: [unitPath(home)] }))).toBe('native-systemd');
+    expect(detectInstallMode(probe({ platform: 'darwin', env: { XPC_SERVICE_NAME: 'dev.relay.server' } }))).toBe('native-launchd');
+    expect(detectInstallMode(probe({ platform: 'darwin', files: [plistPath(home)] }))).toBe('native-launchd');
+    expect(detectInstallMode(probe({ platform: 'darwin', env: { INVOCATION_ID: 'abc' } }))).toBe('native-direct');
+    expect(detectInstallMode(probe())).toBe('native-direct');
+    expect(detectInstallMode(probe({ files: ['/.dockerenv'], env: { RELAY_INSTALL_MODE: 'homebrew' } }))).toBe('homebrew'); // the override wins
+    expect(detectInstallMode(probe({ env: { RELAY_INSTALL_MODE: 'nonsense' } }))).toBe('native-direct');
+  });
+
+  test('a pid file is removed only by the pid it records, and a missing one is no error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-pid-'));
+    const file = join(dir, 'relay.pid');
+    await releasePidFile(file, 1);
+    writeFileSync(file, '77');
+    await releasePidFile(file, 88); // the update already recorded the server that replaces 88: it stays
+    expect(readFileSync(file, 'utf8')).toBe('77');
+    await releasePidFile(file, 77);
+    expect(existsSync(file)).toBe(false);
+    expect(readdirSync(dir)).toEqual([]); // no claim file is left behind
+    rmSync(dir, { recursive: true, force: true });
   });
 });

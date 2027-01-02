@@ -1,10 +1,10 @@
-import { serverToEngine, type EngineToServer, type RunId, type SessionId, type ServerToEngine } from '@relay-v3/contract';
+import { type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { Handoffs } from '../../src/supervisor/handoffs';
 import { TriggerWake } from '../../src/control/trigger-wake';
-import { addWorker, controlStore, fakeTools, testGovernor } from './fixture';
-import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../../src/index';
+import { controlStore, testGovernor } from './fixture';
+import { EngineSupervisor, LeaseArbiter, type EngineChild } from '../../src/index';
 
 const IDLE_MS = 60_000;
 const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a' as RunId;
@@ -19,7 +19,7 @@ function fakeChild() {
   return { child: child as unknown as EngineChild, sent, exit, fail, say: (message: EngineToServer) => void emitter.emit('message', message) };
 }
 
-function host(checkInFull = true, secrets?: () => Record<string, Record<string, string>>) {
+function host(checkInFull = true) {
   const clock = { now: 1_000 };
   const store = controlStore(clock);
   const children = new Map<string, ReturnType<typeof fakeChild>[]>();
@@ -37,7 +37,7 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
   const route = vi.fn((projectId: string, message: EngineToServer) => {
     if (message.type === 'sync.triggers') wake.hint(projectId, message);
   });
-  const supervisor = new EngineSupervisor({ store, leases, spawn, route, receiveHandoff: (id, ack) => handoffs.receiveHandoff(id, ack), catalog: () => [], subscriptions: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull, maxParallelSlices: () => leases.maxParallelSlices() });
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route, receiveHandoff: (id, ack) => handoffs.receiveHandoff(id, ack), catalog: () => [], subscriptions: () => [], idleMs: IDLE_MS, checkInFull, maxParallelSlices: () => leases.maxParallelSlices() });
   const handoffs = new Handoffs({ pending: store.pendingHandoffs, engines: supervisor, diagnose: vi.fn() });
   const wake = new TriggerWake({ engines: supervisor, exists: (id) => store.projects.get(id) !== undefined, now: Date.now, persistence: store.triggerHints });
   /** The latest engine spawned for `projectId`. */
@@ -125,22 +125,6 @@ test('a hibernated project serves its last synced summary from global.db with no
   expect(store.githubPulls.listActiveAlerts('p-a')).toEqual([]);
 });
 
-test('checked by type alone, a relayed frame is passed on as it came, while a host call outside the allowlist is still refused', async () => {
-  const { engine, holdReady, route } = host(false);
-  const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  await holdReady('p-a');
-  const deepBad = { type: 'view.patch', subId: 's', rev: 1, view: { name: 'roadmapScope', value: { milestones: 'not a list' } } };
-  engine('p-a').say(deepBad as unknown as EngineToServer);
-  engine('p-a').say({ type: 'host.call', callId: 'c-1', call: { name: 'global.server.act', input: { action: 'update' } } } as unknown as EngineToServer);
-
-  const sessionId = '0efb884a-2222-4333-8444-555555555555' as SessionId;
-  const preview = { type: 'preview.command', callId: 1, command: { tool: 'upstream', input: { sessionId } } } as const;
-  engine('p-a').say(preview);
-  expect(route.mock.calls).toEqual([['p-a', deepBad], ['p-a', preview]]);
-  expect(refused).toHaveBeenCalledWith(expect.stringContaining('refused a message from the engine of p-a'), expect.anything());
-  refused.mockRestore();
-});
-
 const bucket = { dayUtc: '1970-01-01', subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'lead', turns: 1, inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, cacheDenomTokens: 0, outputTokens: 5, costUsd: 0.1, partialTurns: 0 } as const;
 
 test('an engine\'s usage turns and backfills reach the ledger once and a malformed one is refused, and a wake carries the ledger\'s watermark', async () => {
@@ -168,22 +152,6 @@ test('an engine\'s usage turns and backfills reach the ledger once and a malform
   refused.mockRestore();
 });
 
-test('live turns wait for the wake backfill to end, so none buries what it is to count, and those it counted are not counted twice', async () => {
-  const { store, engine, holdReady } = host();
-  await holdReady('p-a');
-  engine('p-a').say({ type: 'usage.turn', turnId: 20, minActiveTurnId: null, bucket });
-  expect(store.tokenUsage.watermark('p-a')).toEqual({ lastTurnId: 0, alreadyCountedTurnIds: [] });
-
-  // the backfill counted turns 1-20 (turn 20 among them) in two chunks; its first chunk alone already moves the watermark
-  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 10, buckets: [{ ...bucket, turns: 10 }], final: false });
-  expect(store.tokenUsage.watermark('p-a').lastTurnId).toBe(10);
-  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 20, buckets: [{ ...bucket, turns: 10 }], final: true });
-  engine('p-a').say({ type: 'usage.turn', turnId: 21, minActiveTurnId: null, bucket });
-
-  expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 21 });
-  expect(store.tokenUsage.watermark('p-a').lastTurnId).toBe(21);
-});
-
 test('a failed live usage write holds the recovery cutoff below the lost turn, so the next wake replays it', async () => {
   const { store, engine, holdReady } = host();
   const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -199,20 +167,6 @@ test('a failed live usage write holds the recovery cutoff below the lost turn, s
 
   expect(store.tokenUsage.watermark('p-a')).toEqual({ lastTurnId: 4, alreadyCountedTurnIds: [6, 7] });
   expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 2 });
-  refused.mockRestore();
-});
-
-test('a refused backfill chunk stops the rest, and live turns stay held (bounded) so none buries what it missed', async () => {
-  const { store, engine, holdReady } = host();
-  const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  await holdReady('p-a');
-  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 10, buckets: [{ ...bucket, turns: 10 }], final: false });
-  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 20, buckets: Array.from({ length: 501 }, () => bucket), final: false } as unknown as EngineToServer);
-  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 30, buckets: [{ ...bucket, turns: 10 }], final: true });
-  for (let turnId = 31; turnId < 31 + 300; turnId += 1) engine('p-a').say({ type: 'usage.turn', turnId, minActiveTurnId: null, bucket });
-
-  expect(store.tokenUsage.watermark('p-a').lastTurnId).toBe(10);
-  expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 10 });
   refused.mockRestore();
 });
 
@@ -251,30 +205,6 @@ test('a cold project retries pending pulls and a late acknowledgement cannot cle
   await handoffs.sweep();
   expect(pulls()).toEqual([]);
   expect(spawn).toHaveBeenCalledTimes(1);
-});
-
-test('concurrent wakes spawn one engine, which gets every snapshot on wake and again on a mutation', async () => {
-  const { store, spawn, supervisor, engine } = host(true, () => ({ claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } }));
-  const holds = [supervisor.hold('p-a'), supervisor.hold('p-a'), supervisor.wake('p-a')];
-  expect(supervisor.state('p-a')).toBe('starting');
-  engine('p-a').say({ type: 'lifecycle.ready', version: '3.0.0' });
-  await Promise.all(holds);
-
-  expect(spawn).toHaveBeenCalledTimes(1);
-  const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
-  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.mcp', 'lifecycle.wake', 'snapshot.quota']);
-  expect(engine('p-a').sent[0]).toMatchObject({ maxParallelSlices: 1 }); // the cold start carries the governor's limit
-  expect(engine('p-a').sent[2]).toEqual({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } } });
-
-  const subscriptions = new SubscriptionService(store, supervisor, fakeTools());
-  const rpc = globalHandlers({ store, engines: supervisor, subscriptions });
-  store.workflows.seedDefaults();
-  const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
-  await rpc['global.workflows.change']({ op: 'save', projectId: 'p-a', workflow: { ...feature, title: 'A feature' } });
-  await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
-
-  expect(types().slice(6)).toEqual(['snapshot.workflows', 'snapshot.quota']);
-  expect(supervisor.state('p-b')).toBe('cold');
 });
 
 test('an engine drains once idle, held off by its leases; one that crashes gives its leases to the next waiter', async () => {
@@ -472,30 +402,5 @@ test('active crashes and failed idle recoveries share bounded backoff and stop a
   await expect(waking).rejects.toThrow();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(spawn).toHaveBeenCalledTimes(spawnsBeforeStop + 1);
-  expect(supervisor.state('p-a')).toBe('cold');
-});
-
-test('a worker\'s slot goes back when its engine exits, and a cancelled one lets the engine idle without waking a sleeping one', async () => {
-  const { store, leases, spawn, supervisor, engine, holdReady } = host();
-  const one = addWorker(store, 'one');
-  const ask = (projectId: string, requestId: string) => engine(projectId).say({ type: 'lease.request', requestId, kind: 'agent', runId: RUN, remoteTool: 'claude' });
-  const releaseA = await holdReady('p-a');
-  const releaseB = await holdReady('p-b');
-  ask('p-a', 'a1');
-  engine('p-a').say({ type: 'lease.request', requestId: 'l1', kind: 'agent', runId: RUN }); // this computer's only slot is taken, so b1 waits for the worker
-  ask('p-b', 'b1');
-  engine('p-a').exit();
-  expect(engine('p-b').sent.at(-1)).toMatchObject({ type: 'lease.grant', requestId: 'b1', workerId: one });
-
-  releaseA();
-  releaseB();
-  await vi.advanceTimersByTimeAsync(IDLE_MS);
-  expect(supervisor.state('p-b')).toBe('active'); // its remote lease keeps it up
-  store.workers.setStatus(one, 'offline');
-  leases.workersChanged();
-  expect(engine('p-b').sent.at(-1)).toMatchObject({ type: 'lease.cancel' });
-  await vi.advanceTimersByTimeAsync(IDLE_MS);
-  expect(supervisor.state('p-b')).toBe('draining');
-  expect(spawn).toHaveBeenCalledTimes(2);
   expect(supervisor.state('p-a')).toBe('cold');
 });

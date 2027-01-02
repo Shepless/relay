@@ -98,7 +98,7 @@ type EnvVars = Readonly<Record<string, string | undefined>>;
  * never raise it past the slots); `agent` and `chat` scale with the cores, unless `RELAY_AGENT_CAP` or
  * `RELAY_CHAT_CAP` sets one to a positive whole number.
  */
-export function baseCaps(partition: CorePartition, vars: EnvVars): Readonly<Record<LeaseKind, number>> {
+function baseCaps(partition: CorePartition, vars: EnvVars): Readonly<Record<LeaseKind, number>> {
   const set = (key: string): number | null => {
     const value = Math.floor(Number(vars[key]));
     return Number.isFinite(value) && value > 0 ? value : null;

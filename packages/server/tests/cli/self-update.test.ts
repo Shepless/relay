@@ -27,40 +27,40 @@ function installDir(versions: readonly string[], current: string): Layout {
   return layout;
 }
 
-test('the latest release is read from GitHub, compared by semver, and ignored without both assets', async () => {
-  const assets = [
-    { name: 'relay-v3.33.0.tar.gz', browser_download_url: 'https://dl/tar' },
-    { name: 'SHA256SUMS.txt', browser_download_url: 'https://dl/sums' },
-  ];
-  const seen: string[] = [];
-  const fetchFn = (async (url: string | URL | Request) => (seen.push(String(url)), json({ tag_name: 'v3.33.0', assets }))) as typeof fetch;
-  expect(await latestRelease(fetchFn, '3.32.0')).toEqual({ release: { version: '3.33.0', tarballUrl: 'https://dl/tar', sumsUrl: 'https://dl/sums' }, newer: true });
-  expect((await latestRelease(fetchFn, '3.33.0'))?.newer).toBe(false);
-  await latestRelease(fetchFn, '3.32.0', 'v3.33.0');
-  expect(seen).toEqual(expect.arrayContaining([expect.stringMatching(/releases\/latest$/), expect.stringMatching(/releases\/tags\/v3\.33\.0$/)]));
-  expect(await latestRelease((async () => json({ tag_name: 'v3.33.0', assets: [] })) as typeof fetch, '3.32.0')).toBeNull();
-  await expect(latestRelease((async () => json({}, 403)) as typeof fetch, '3.32.0')).rejects.toThrow(/403/);
-});
-
-test('an unauthenticated latest lookup follows the github.com redirect and never touches the rate-limited API', async () => {
-  const seen: string[] = [];
-  const answer = (missing: string | null) => (async (url: string | URL | Request, init?: RequestInit) => {
-    seen.push(`${init?.method} ${String(url)}`);
-    if (String(url).endsWith('/releases/latest')) return new Response(null, { status: 302, headers: { location: 'https://github.com/o/r/releases/tag/v3.33.0' } });
-    return new Response(null, { status: String(url).endsWith(missing ?? '\0') ? 404 : 302 });
-  }) as typeof fetch;
-  const base = 'https://github.com/o/r/releases/download/v3.33.0';
-  expect(await latestRelease(answer(null), '3.32.0', undefined, 'o/r', undefined)).toEqual({ release: { version: '3.33.0', tarballUrl: `${base}/relay-v3.33.0.tar.gz`, sumsUrl: `${base}/SHA256SUMS.txt` }, newer: true });
-  expect(seen.every((line) => line.startsWith('HEAD https://github.com/'))).toBe(true);
-  expect(await latestRelease(answer('SHA256SUMS.txt'), '3.32.0', undefined, 'o/r', undefined)).toBeNull();
-});
-
-test('a redirect that names no release, or fails, falls back to the API', async () => {
-  const api = { tag_name: 'v3.33.0', assets: [{ name: 'relay-v3.33.0.tar.gz', browser_download_url: 'https://dl/tar' }, { name: 'SHA256SUMS.txt', browser_download_url: 'https://dl/sums' }] };
-  const viaApi = (redirect: () => Response) => (async (url: string | URL | Request) => (String(url).startsWith('https://api.github.com/') ? json(api) : redirect())) as typeof fetch;
-  const expected = { release: { version: '3.33.0', tarballUrl: 'https://dl/tar', sumsUrl: 'https://dl/sums' }, newer: true };
-  expect(await latestRelease(viaApi(() => new Response(null, { status: 302, headers: { location: 'https://github.com/o/r/releases' } })), '3.32.0', undefined, 'o/r', undefined)).toEqual(expected);
-  expect(await latestRelease(viaApi(() => { throw new TypeError('fetch failed'); }), '3.32.0', undefined, 'o/r', undefined)).toEqual(expected);
+test('the latest release comes from the redirect or the API, compared by semver, and is ignored without both assets', async () => {
+  {
+    const assets = [
+      { name: 'relay-v3.33.0.tar.gz', browser_download_url: 'https://dl/tar' },
+      { name: 'SHA256SUMS.txt', browser_download_url: 'https://dl/sums' },
+    ];
+    const seen: string[] = [];
+    const fetchFn = (async (url: string | URL | Request) => (seen.push(String(url)), json({ tag_name: 'v3.33.0', assets }))) as typeof fetch;
+    expect(await latestRelease(fetchFn, '3.32.0')).toEqual({ release: { version: '3.33.0', tarballUrl: 'https://dl/tar', sumsUrl: 'https://dl/sums' }, newer: true });
+    expect((await latestRelease(fetchFn, '3.33.0'))?.newer).toBe(false);
+    await latestRelease(fetchFn, '3.32.0', 'v3.33.0');
+    expect(seen).toEqual(expect.arrayContaining([expect.stringMatching(/releases\/latest$/), expect.stringMatching(/releases\/tags\/v3\.33\.0$/)]));
+    expect(await latestRelease((async () => json({ tag_name: 'v3.33.0', assets: [] })) as typeof fetch, '3.32.0')).toBeNull();
+    await expect(latestRelease((async () => json({}, 403)) as typeof fetch, '3.32.0')).rejects.toThrow(/403/);
+  }
+  {
+    const seen: string[] = [];
+    const answer = (missing: string | null) => (async (url: string | URL | Request, init?: RequestInit) => {
+      seen.push(`${init?.method} ${String(url)}`);
+      if (String(url).endsWith('/releases/latest')) return new Response(null, { status: 302, headers: { location: 'https://github.com/o/r/releases/tag/v3.33.0' } });
+      return new Response(null, { status: String(url).endsWith(missing ?? '\0') ? 404 : 302 });
+    }) as typeof fetch;
+    const base = 'https://github.com/o/r/releases/download/v3.33.0';
+    expect(await latestRelease(answer(null), '3.32.0', undefined, 'o/r', undefined)).toEqual({ release: { version: '3.33.0', tarballUrl: `${base}/relay-v3.33.0.tar.gz`, sumsUrl: `${base}/SHA256SUMS.txt` }, newer: true });
+    expect(seen.every((line) => line.startsWith('HEAD https://github.com/'))).toBe(true);
+    expect(await latestRelease(answer('SHA256SUMS.txt'), '3.32.0', undefined, 'o/r', undefined)).toBeNull();
+  }
+  {
+    const api = { tag_name: 'v3.33.0', assets: [{ name: 'relay-v3.33.0.tar.gz', browser_download_url: 'https://dl/tar' }, { name: 'SHA256SUMS.txt', browser_download_url: 'https://dl/sums' }] };
+    const viaApi = (redirect: () => Response) => (async (url: string | URL | Request) => (String(url).startsWith('https://api.github.com/') ? json(api) : redirect())) as typeof fetch;
+    const expected = { release: { version: '3.33.0', tarballUrl: 'https://dl/tar', sumsUrl: 'https://dl/sums' }, newer: true };
+    expect(await latestRelease(viaApi(() => new Response(null, { status: 302, headers: { location: 'https://github.com/o/r/releases' } })), '3.32.0', undefined, 'o/r', undefined)).toEqual(expected);
+    expect(await latestRelease(viaApi(() => { throw new TypeError('fetch failed'); }), '3.32.0', undefined, 'o/r', undefined)).toEqual(expected);
+  }
 });
 
 test('with a token, GitHub is asked with a bearer header and the asset API URLs are used; downloads send it with octet-stream', async () => {
@@ -97,48 +97,47 @@ function releaseFiles(version: string, sumFor?: string, omit?: string) {
   return { release, fetchFn };
 }
 
-test('a verified release is extracted into versions/<ver> and leaves no staging folder', async () => {
-  const layout = installDir(['3.32.0'], '3.32.0');
-  const { release, fetchFn } = releaseFiles('3.33.0');
-  const dir = await stageRelease({ fetchFn, run, layout }, release);
-  expect(readFileSync(join(dir, 'dist', 'relay-cli.mjs'), 'utf8')).toBe('cli');
-  expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
-});
-
-test('a download that outgrows its byte cap is cut off, and the version being run is never staged over', async () => {
-  const layout = installDir(['3.32.0'], '3.32.0');
-  const { release, fetchFn } = releaseFiles('3.33.0');
-  await expect(stageRelease({ fetchFn, run, layout, maxTarballBytes: 16 }, release)).rejects.toThrow(/exceeded the 16-byte limit/);
-  // a lying or absent Content-Length cannot get past the cap either
-  const chunked = (async () => new Response(new ReadableStream({ start: (c) => (c.enqueue(new Uint8Array(32)), c.close()) }))) as typeof fetch;
-  await expect(stageRelease({ fetchFn: chunked, run, layout, maxTarballBytes: 16 }, release)).rejects.toThrow(/exceeded the 16-byte limit/);
-  expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
-  await expect(stageRelease({ fetchFn, run, layout }, { ...release, version: '3.32.0' })).rejects.toThrow(/running version/);
-  expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
-});
-
-test('a release missing any runtime file is refused and leaves nothing behind', async () => {
-  const layout = installDir(['3.32.0'], '3.32.0');
-  for (const file of ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html']) {
-    const { release, fetchFn } = releaseFiles('3.33.0', undefined, file);
-    await expect(stageRelease({ fetchFn, run, layout }, release)).rejects.toThrow(`The release is missing dist/${file}`);
+test('a bad, oversized or incomplete download is refused before it can replace anything; a good one is extracted into versions/<ver>', async () => {
+  {
+    const layout = installDir(['3.32.0'], '3.32.0');
+    const { release, fetchFn } = releaseFiles('3.33.0');
+    const dir = await stageRelease({ fetchFn, run, layout }, release);
+    expect(readFileSync(join(dir, 'dist', 'relay-cli.mjs'), 'utf8')).toBe('cli');
+    expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
   }
-  const workerless = releaseFiles('3.92.0', undefined, 'relay-worker.mjs');
-  await expect(stageRelease({ fetchFn: workerless.fetchFn, run, layout }, workerless.release)).rejects.toThrow('The release is missing dist/relay-worker.mjs');
-  expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
-  // a release from before the worker existed is complete without it
-  const older = releaseFiles('3.91.2', undefined, 'relay-worker.mjs');
-  await stageRelease({ fetchFn: older.fetchFn, run, layout }, older.release);
-  expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.91.2']);
-});
-
-test('a SHA-256 mismatch aborts before anything is extracted', async () => {
-  const layout = installDir(['3.32.0'], '3.32.0');
-  const { release, fetchFn } = releaseFiles('3.33.0', 'a'.repeat(64));
-  const extracted: string[] = [];
-  await expect(stageRelease({ fetchFn, run: async (cmd) => (extracted.push(cmd), { code: 0, stdout: '' }), layout }, release)).rejects.toThrow(/SHA-256 mismatch/);
-  expect(extracted).toEqual([]);
-  expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+  {
+    const layout = installDir(['3.32.0'], '3.32.0');
+    const { release, fetchFn } = releaseFiles('3.33.0');
+    await expect(stageRelease({ fetchFn, run, layout, maxTarballBytes: 16 }, release)).rejects.toThrow(/exceeded the 16-byte limit/);
+    // a lying or absent Content-Length cannot get past the cap either
+    const chunked = (async () => new Response(new ReadableStream({ start: (c) => (c.enqueue(new Uint8Array(32)), c.close()) }))) as typeof fetch;
+    await expect(stageRelease({ fetchFn: chunked, run, layout, maxTarballBytes: 16 }, release)).rejects.toThrow(/exceeded the 16-byte limit/);
+    expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+    await expect(stageRelease({ fetchFn, run, layout }, { ...release, version: '3.32.0' })).rejects.toThrow(/running version/);
+    expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+  }
+  {
+    const layout = installDir(['3.32.0'], '3.32.0');
+    for (const file of ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html']) {
+      const { release, fetchFn } = releaseFiles('3.33.0', undefined, file);
+      await expect(stageRelease({ fetchFn, run, layout }, release)).rejects.toThrow(`The release is missing dist/${file}`);
+    }
+    const workerless = releaseFiles('3.92.0', undefined, 'relay-worker.mjs');
+    await expect(stageRelease({ fetchFn: workerless.fetchFn, run, layout }, workerless.release)).rejects.toThrow('The release is missing dist/relay-worker.mjs');
+    expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+    // a release from before the worker existed is complete without it
+    const older = releaseFiles('3.91.2', undefined, 'relay-worker.mjs');
+    await stageRelease({ fetchFn: older.fetchFn, run, layout }, older.release);
+    expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.91.2']);
+  }
+  {
+    const layout = installDir(['3.32.0'], '3.32.0');
+    const { release, fetchFn } = releaseFiles('3.33.0', 'a'.repeat(64));
+    const extracted: string[] = [];
+    await expect(stageRelease({ fetchFn, run: async (cmd) => (extracted.push(cmd), { code: 0, stdout: '' }), layout }, release)).rejects.toThrow(/SHA-256 mismatch/);
+    expect(extracted).toEqual([]);
+    expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+  }
 });
 
 function applyHarness(layout: Layout, newVersion: string | null) {
@@ -186,57 +185,66 @@ test('a new version that never reports healthy is stopped before the databases a
   expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
 });
 
-test('a rollback whose previous version never turns healthy is failed, not rolled back', async () => {
-  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
-  const { deps } = applyHarness(layout, '3.32.0');
-  let boots = 0;
-  // the new release answers as the old version (soak fails), and after the rollback nothing answers at all
-  const health = async (): Promise<HealthSample | null> => (boots < 2 ? { ok: true, version: '3.32.0', bootId: `boot-${boots}` } : null);
-  const server = { ...deps.server, start: async () => void (boots += 1) };
-  expect(await applyUpdate({ ...deps, health, server }, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('failed');
-  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'failed', error: expect.stringMatching(/health soak.*rollback failed:.*v3\.32\.0 did not pass the health soak after the rollback/) });
+test('a rollback that cannot restore or turn healthy is recorded as failed and frees the lock', async () => {
+  {
+    const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+    const { deps } = applyHarness(layout, '3.32.0');
+    let boots = 0;
+    // the new release answers as the old version (soak fails), and after the rollback nothing answers at all
+    const health = async (): Promise<HealthSample | null> => (boots < 2 ? { ok: true, version: '3.32.0', bootId: `boot-${boots}` } : null);
+    const server = { ...deps.server, start: async () => void (boots += 1) };
+    expect(await applyUpdate({ ...deps, health, server }, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('failed');
+    expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'failed', error: expect.stringMatching(/health soak.*rollback failed:.*v3\.32\.0 did not pass the health soak after the rollback/) });
+  }
+  {
+    const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+    const { deps } = applyHarness(layout, '3.32.0');
+    const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
+    expect(await applyUpdate({ ...deps, restore: async () => Promise.reject(new Error('backup unreadable')) }, plan)).toBe('failed');
+    expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/health soak.*rollback failed: backup unreadable/);
+    expect(existsSync(layout.lockFile)).toBe(false);
+  }
 });
 
-test('a rollback that itself fails is recorded as failed with both errors and frees the lock', async () => {
-  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
-  const { deps } = applyHarness(layout, '3.32.0');
-  const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
-  expect(await applyUpdate({ ...deps, restore: async () => Promise.reject(new Error('backup unreadable')) }, plan)).toBe('failed');
-  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/health soak.*rollback failed: backup unreadable/);
-  expect(existsSync(layout.lockFile)).toBe(false);
-});
+test('a failed or impossible backup changes nothing, and only a dead or long-empty lock is taken over', async () => {
+  {
+    const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+    const { deps, calls } = applyHarness(layout, '3.33.0');
+    const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
+    expect(await applyUpdate({ ...deps, backup: async () => Promise.reject(new Error('disk full')) }, plan)).toBe('failed');
+    expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.32.0'));
+    expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/disk full/);
+    expect(calls).toEqual(['stop', 'start -> 3.32.0']);
 
-test('a failed backup changes nothing and restarts Relay, and a live lock refuses a second update while a stale one is taken over', async () => {
-  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
-  const { deps, calls } = applyHarness(layout, '3.33.0');
-  const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
-  expect(await applyUpdate({ ...deps, backup: async () => Promise.reject(new Error('disk full')) }, plan)).toBe('failed');
-  expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.32.0'));
-  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/disk full/);
-  expect(calls).toEqual(['stop', 'start -> 3.32.0']);
+    writeFileSync(layout.lockFile, '4242');
+    await expect(applyUpdate({ ...deps, pidAlive: () => true }, plan)).rejects.toThrow(/already running/);
+    expect(existsSync(layout.lockFile)).toBe(true); // the live holder's lock is left alone
+    expect(await applyUpdate(deps, plan)).toBe('succeeded');
+  }
+  {
+    const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+    const { deps, calls } = applyHarness(layout, '3.33.0');
+    writeFileSync(layout.backupsDir, 'a file, not a folder');
+    expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('failed');
+    expect(calls).toEqual([]);
+  }
+  {
+    const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+    const { deps } = applyHarness(layout, '3.33.0');
+    const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
+    writeFileSync(layout.lockFile, '');
+    const writing = { ...deps.clock, sleep: async () => writeFileSync(layout.lockFile, '4242') };
+    await expect(applyUpdate({ ...deps, clock: writing, pidAlive: () => true }, plan)).rejects.toThrow(/already running/);
+    expect(readFileSync(layout.lockFile, 'utf8')).toBe('4242');
 
-  writeFileSync(layout.lockFile, '4242');
-  await expect(applyUpdate({ ...deps, pidAlive: () => true }, plan)).rejects.toThrow(/already running/);
-  expect(existsSync(layout.lockFile)).toBe(true); // the live holder's lock is left alone
-  expect(await applyUpdate(deps, plan)).toBe('succeeded');
-});
-
-test('an empty lock is left to a creator that writes its pid within the grace period, and taken over once it stays empty', async () => {
-  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
-  const { deps } = applyHarness(layout, '3.33.0');
-  const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
-  writeFileSync(layout.lockFile, '');
-  const writing = { ...deps.clock, sleep: async () => writeFileSync(layout.lockFile, '4242') };
-  await expect(applyUpdate({ ...deps, clock: writing, pidAlive: () => true }, plan)).rejects.toThrow(/already running/);
-  expect(readFileSync(layout.lockFile, 'utf8')).toBe('4242');
-
-  writeFileSync(layout.lockFile, '');
-  const clock = fakeClock();
-  const from = clock.now();
-  let waited = 0;
-  const backup = async () => ((waited = clock.now() - from), deps.backup('', '', 0));
-  expect(await applyUpdate({ ...deps, clock, backup }, plan)).toBe('succeeded');
-  expect(waited).toBeGreaterThanOrEqual(2_000);
+    writeFileSync(layout.lockFile, '');
+    const clock = fakeClock();
+    const from = clock.now();
+    let waited = 0;
+    const backup = async () => ((waited = clock.now() - from), deps.backup('', '', 0));
+    expect(await applyUpdate({ ...deps, clock, backup }, plan)).toBe('succeeded');
+    expect(waited).toBeGreaterThanOrEqual(2_000);
+  }
 });
 
 test('a stop that times out waits for the draining server once more and starts it again, but never beside one that is still running', async () => {
@@ -258,35 +266,28 @@ test('a stop that times out waits for the draining server once more and starts i
   expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/restarting Relay failed: still draining$/);
 });
 
-test('an unusable backup folder refuses the update without stopping Relay', async () => {
-  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
-  const { deps, calls } = applyHarness(layout, '3.33.0');
-  writeFileSync(layout.backupsDir, 'a file, not a folder');
-  expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('failed');
-  expect(calls).toEqual([]);
-});
-
-test('the apply plan survives the command line and is spawned detached from the running CLI', async () => {
-  const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-systemd' } as const;
-  expect(parseApplyArgs(applyArgs(plan).slice(1))).toEqual(plan);
-  for (const bad of [['3.32.0'], ['3.32.0', '3.33.0', '', 'native-direct'], ['3.32.0', '3.33.0', '70000', 'native-direct'], ['3.32.0', '3.33.0', '4170', 'nonsense']]) {
-    expect(() => parseApplyArgs(bad)).toThrow(/usage/);
+test('the apply helper is spawned detached with a validated plan, and a spawn failure is reported', async () => {
+  {
+    const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-systemd' } as const;
+    expect(parseApplyArgs(applyArgs(plan).slice(1))).toEqual(plan);
+    for (const bad of [['3.32.0'], ['3.32.0', '3.33.0', '', 'native-direct'], ['3.32.0', '3.33.0', '70000', 'native-direct'], ['3.32.0', '3.33.0', '4170', 'nonsense']]) {
+      expect(() => parseApplyArgs(bad)).toThrow(/usage/);
+    }
+    const spawned: unknown[][] = [];
+    const child = Object.assign(new EventEmitter(), { unref: () => undefined });
+    const launch = ((...args: unknown[]) => (spawned.push(args), queueMicrotask(() => child.emit('spawn')), child)) as never;
+    let exited = 0;
+    await spawnApply('/node', '/old/dist/relay-cli.mjs', plan, () => void (exited += 1), launch);
+    expect(spawned).toEqual([['/node', ['/old/dist/relay-cli.mjs', '_apply-update', '3.32.0', '3.33.0', '4170', 'native-systemd'], { detached: true, stdio: 'ignore' }]]);
+    child.emit('exit', 1);
+    expect(exited).toBe(1);
   }
-  const spawned: unknown[][] = [];
-  const child = Object.assign(new EventEmitter(), { unref: () => undefined });
-  const launch = ((...args: unknown[]) => (spawned.push(args), queueMicrotask(() => child.emit('spawn')), child)) as never;
-  let exited = 0;
-  await spawnApply('/node', '/old/dist/relay-cli.mjs', plan, () => void (exited += 1), launch);
-  expect(spawned).toEqual([['/node', ['/old/dist/relay-cli.mjs', '_apply-update', '3.32.0', '3.33.0', '4170', 'native-systemd'], { detached: true, stdio: 'ignore' }]]);
-  child.emit('exit', 1);
-  expect(exited).toBe(1);
-});
-
-test('a helper that cannot start is reported to the caller instead of crashing the server', async () => {
-  const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-direct' } as const;
-  const child = Object.assign(new EventEmitter(), { unref: () => undefined });
-  const launch = (() => (queueMicrotask(() => child.emit('error', new Error('spawn /node ENOENT'))), child)) as never;
-  await expect(spawnApply('/node', '/cli.mjs', plan, undefined, launch)).rejects.toThrow('ENOENT');
+  {
+    const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-direct' } as const;
+    const child = Object.assign(new EventEmitter(), { unref: () => undefined });
+    const launch = (() => (queueMicrotask(() => child.emit('error', new Error('spawn /node ENOENT'))), child)) as never;
+    await expect(spawnApply('/node', '/cli.mjs', plan, undefined, launch)).rejects.toThrow('ENOENT');
+  }
 });
 
 test('LaunchAgents keep a custom install root, and no other variable, across an update restart', async () => {

@@ -92,7 +92,7 @@ const PREVIEW_SWEEP_MS = 60_000;
  * Runs `steps` sequentially on each tick, skipping any tick that arrives while the previous sweep is still in flight.
  * Each step's failure is logged via `onError` and never skips the rest or leaves the guard stuck.
  */
-export function createSweepRunner(
+function createSweepRunner(
   steps: readonly (() => Promise<unknown>)[],
   onError: (error: unknown) => void = (error) => console.error('relay-server: a sweep step failed:', error),
 ): () => Promise<boolean> {
@@ -139,7 +139,7 @@ export function bootRecover(
 type EnvVars = Readonly<Record<string, string | undefined>>;
 
 /** A comma-separated setting as its trimmed, non-empty items. */
-export function parseCsv(raw: string | undefined): string[] {
+function parseCsv(raw: string | undefined): string[] {
   return (raw ?? '').split(',').map((item) => item.trim()).filter((item) => item !== '');
 }
 
@@ -160,7 +160,7 @@ function portOverride(vars: EnvVars): EnvOverrides['port'] {
  * domain and at least one audience (`RELAY_CF_ALLOWED_EMAILS` narrows it). A v2 host's compose file sets
  * `RELAY_SERVER_PORT` and `RELAY_PREVIEW_HOST`, so each is read when its v3 name is unset.
  */
-export function accessOverrides(vars: EnvVars): EnvOverrides {
+function accessOverrides(vars: EnvVars): EnvOverrides {
   // hostnames are case-insensitive and validated lowercase, so an env-managed one is lowercased like a stored one
   const teamDomain = vars['RELAY_CF_TEAM_DOMAIN']?.trim().toLowerCase();
   const audience = parseCsv(vars['RELAY_CF_AUDIENCE']);
@@ -181,7 +181,7 @@ export function accessOverrides(vars: EnvVars): EnvOverrides {
 /**
  * The server's settings read from `vars`; how it listens and who it lets in is {@link accessOverrides} over the stored choice.
  */
-export function resolveServerEnv(vars: EnvVars) {
+function resolveServerEnv(vars: EnvVars) {
   const or = (key: string, fallback: string): string => vars[key] || fallback;
   const globalDbPath = or('RELAY_GLOBAL_DB', join(homedir(), '.relay-v3', 'global.db'));
   return {
@@ -268,7 +268,7 @@ export async function openStoreOrExit(globalDbPath: string, home: string) {
  * intentional stop to `Restart=on-failure` and `SuccessfulExit: false`, leaving Relay down for good. If the manager
  * refuses, exiting non-zero makes it revive Relay; a run no manager owns has nothing to revive it and simply stops.
  */
-export async function restartNative(mode: InstallMode, restart: () => Promise<void>, stop: (exitCode: number) => Promise<void>): Promise<void> {
+async function restartNative(mode: InstallMode, restart: () => Promise<void>, stop: (exitCode: number) => Promise<void>): Promise<void> {
   if (mode !== 'native-systemd' && mode !== 'native-launchd') return stop(0);
   try {
     await restart();

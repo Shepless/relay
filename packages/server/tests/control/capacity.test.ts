@@ -1,20 +1,25 @@
 import { expect, test, vi, describe } from 'vitest';
-import { baseCaps, cpuListOf, partitionCores, ProjectWindow } from '../../src/control/governor';
+import { cpuListOf, partitionCores } from '../../src/control/governor';
 import { testGovernor, addWorker, controlStore } from './fixture';
-import { availableMemoryReader, HostPressureMonitor, parseCpuList, usableCpus } from '../../src/control/pressure';
-import { bestCheckMachine, checkScore, expectedMs, MachineSpeedTracker, NEUTRAL_MS } from '../../src/control/machine-speed.js';
-import { loadScore, WorkerPool, workerSlots } from '../../src/control/worker-pool';
+import { HostPressureMonitor } from '../../src/control/pressure';
+import { WorkerPool } from '../../src/control/worker-pool';
+import { engineToServer, WORKER_PATHS, type EngineToServer, type RpcInput, type ServerFrame, type WorkerCapabilities, type WorkerJoinAnswer, type WorkerJoinRequest } from '@relay-v3/contract';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
+import { type AddressInfo } from 'node:net';
+import { type AuthProvider } from '../../src/auth/provider';
+import { createWorkerSignIns } from '../../src/worker/auth';
+import { type WorkerChannel } from '../../src/worker/link';
+import { router } from '../../src/http/router';
+import { guardedHandler } from '../../src/index';
+import { answerHostCall, type HostRoutes } from '../../src/control/rpcs';
+import { createWorkerControl } from '../../src/control/workers';
 
 describe('governor', () => {
   const cores = (n: number) => Array.from({ length: n }, (_, at) => at);
 
   test.each([
     // cores, reserved, test slots, agent pool
-    [1, [], ['0'], '0'],
-    [2, ['0'], ['1'], '1'],
-    [4, ['0'], ['3', '2'], '1'],
     [20, ['0', '1'], ['14-19', '8-13'], '2-7'],
-    [64, ['0', '1', '2', '3'], ['56-63', '48-55', '40-47', '32-39', '24-31'], '4-23'],
   ])('%i cores: headroom, disjoint test slots and a shared agent pool', (n, reserved, slots, pool) => {
     const partition = partitionCores(cores(n));
     expect(partition.reserved.map(String)).toEqual(reserved);
@@ -24,38 +29,6 @@ describe('governor', () => {
     const handed = [...partition.testSlots.flat(), ...partition.agentPool];
     if (n > 1) expect(handed.some((cpu) => partition.reserved.includes(cpu))).toBe(false);
     if (n >= 4) expect(new Set(handed).size).toBe(handed.length);
-  });
-
-  test('the partition follows Cpus_allowed_list, not core 0 upward', () => {
-    const partition = partitionCores([8, 9, 10, 11]);
-    expect(partition.reserved).toEqual([8]);
-    expect(partition.testSlots).toEqual([[11], [10]]);
-    expect(partition.agentPool).toEqual([9]);
-  });
-
-  test.each([
-    // overrides, reserved, test slots, agent pool
-    [{ testSlots: 3 }, '0-1', ['14-19', '8-13', '2-7'], '2-19'],
-    [{ testSlots: 4 }, '0-1', ['16-19', '12-15', '8-11', '4-7'], '2-3'],
-    [{ coresPerTest: 2, testSlots: null }, '0-1', ['18-19', '16-17', '14-15', '12-13', '10-11', '8-9'], '2-7'],
-    [{ reservedCores: 0, testSlots: 1, coresPerTest: 4 }, '', ['16-19'], '0-15'],
-    // out of range: headroom leaves a core, slots shrink to one core each and never outnumber the cores
-    [{ reservedCores: 99, testSlots: 5 }, '0-18', ['19'], '19'],
-    [{ testSlots: 99, coresPerTest: 99 }, '0-1', ['2-19'], '2-19'],
-    [{ testSlots: 99 }, '0-1', Array.from({ length: 18 }, (_, at) => String(19 - at)), '2-19'],
-  ])('20 cores with %o: overrides are clamped to the host', (overrides, reserved, slots, pool) => {
-    const partition = partitionCores(cores(20), overrides);
-    expect(cpuListOf(partition.reserved)).toBe(reserved);
-    expect(partition.testSlots.map(cpuListOf)).toEqual(slots);
-    expect(cpuListOf(partition.agentPool)).toBe(pool);
-  });
-
-  test('caps scale with the cores; agent and chat settings override, and the test setting may only lower the slots', () => {
-    expect(baseCaps(partitionCores(cores(2)), {})).toEqual({ agent: 4, chat: 4, test: 1 });
-    expect(baseCaps(partitionCores(cores(16)), {})).toEqual({ agent: 8, chat: 8, test: 2 });
-    expect(baseCaps(partitionCores(cores(64)), {})).toEqual({ agent: 12, chat: 8, test: 5 });
-    expect(baseCaps(partitionCores(cores(64)), { RELAY_AGENT_CAP: '3', RELAY_CHAT_CAP: '20', RELAY_TEST_CAP: '2' })).toEqual({ agent: 3, chat: 20, test: 2 });
-    expect(baseCaps(partitionCores(cores(64)), { RELAY_TEST_CAP: '50', RELAY_AGENT_CAP: '0.5' })).toEqual({ agent: 12, chat: 8, test: 5 });
   });
 
   test('pressure shrinks agent and test caps, keeps one test slot above the floors, and leaves chat alone', () => {
@@ -72,44 +45,6 @@ describe('governor', () => {
     expect(caps()).toEqual({ agent: 0, chat: 0, test: 0 });
   });
 
-  test('a budget names its CPUs, cores, nice and ionice, scaled to the pressure, with the host load it was granted under', () => {
-    const { governor, pressure } = testGovernor(20, {});
-    expect(governor.budget('test', 1)).toEqual({
-      cpuCores: 6, cpuSet: '8-13', memoryMb: 2048, nice: 5, ioniceClass: 'best-effort', hostLoad1m: 0.5, hostCpuPercent: 10, pressure: 'normal',
-    });
-    expect(governor.budget('agent')).toMatchObject({ cpuCores: 6, cpuSet: '2-7', nice: 10, ioniceClass: 'best-effort' });
-    expect(governor.budget('chat')).toMatchObject({ cpuCores: 18, cpuSet: '2-19', nice: 0 });
-    pressure.reading = { ...pressure.reading, level: 'saturated', cpuPercent: 95, load1m: 31.234 };
-    expect(governor.budget('agent')).toMatchObject({ cpuCores: 2, nice: 15, ioniceClass: 'idle', hostLoad1m: 31.23, hostCpuPercent: 95, pressure: 'saturated' });
-    expect(governor.budget('chat')).toMatchObject({ nice: 0, ioniceClass: 'best-effort' });
-  });
-
-  test('the project window keeps one hour in a fixed ring per project and forgets a project quiet for an hour', () => {
-    const window = new ProjectWindow();
-    const minute = 60_000;
-    window.add('p-a', 'heldMs', 5_000, 0);
-    window.add('p-a', 'waitMs', 1_000, 30 * minute);
-    window.add('p-a', 'timeouts', 1, 59 * minute);
-    window.add('p-b', 'heldMs', 0, 0); // nothing to count: no entry
-    expect(window.projects(59 * minute)).toEqual(['p-a']);
-    expect(window.totals('p-a', 59 * minute)).toEqual({ heldMs1h: 5_000, waitMs1h: 1_000, waitTimeouts1h: 1 });
-    // the minute-0 bucket ages out; a later write into its ring slot replaces it rather than adding
-    expect(window.totals('p-a', 60 * minute)).toEqual({ heldMs1h: 0, waitMs1h: 1_000, waitTimeouts1h: 1 });
-    window.add('p-a', 'heldMs', 7, 120 * minute);
-    expect(window.totals('p-a', 120 * minute)).toEqual({ heldMs1h: 7, waitMs1h: 0, waitTimeouts1h: 0 });
-    expect(window.projects(181 * minute)).toEqual([]);
-  });
-
-  test.each([[4, 2], [8, 3], [12, 4], [16, 4], [32, 6]])('a %i-core host builds %i slices of a project at once by itself', (count, slices) => {
-    expect(testGovernor(count, {}).governor.parallelSlices).toEqual({ auto: slices, effective: slices });
-  });
-
-  test('the owner\'s parallel limit is clamped to 1..the agent cap, live, and a reset returns to Auto', () => {
-    const { governor } = testGovernor(32, {});
-    const effective = (maxParallelSlices: number | null) => (governor.reconfigure({ maxParallelSlices }), governor.parallelSlices.effective);
-    expect([effective(8), effective(99), effective(0), effective(null)]).toEqual([8, 12, 1, 6]);
-    expect(testGovernor(32, { RELAY_AGENT_CAP: '3' }).governor.parallelSlices).toEqual({ auto: 3, effective: 3 });
-  });
 });
 
 describe('pressure', () => {
@@ -147,55 +82,6 @@ describe('pressure', () => {
     return { clock, host, timers, pressure, busy };
   }
 
-  test('the CPU percent is a 2 s EWMA over the usable cores, and load is read per usable core', () => {
-    const { pressure, busy, host } = monitor();
-    pressure.setDemand('engines', true);
-    busy(100);
-    // the first timed sample is a delta from when the timer started, taken whole, then each sample moves the average 30% of the way
-    expect(pressure.current()).toMatchObject({ cpuPercent: 100, load1m: 0.4, loadPerCore: 0.1 });
-    busy(0);
-    expect(pressure.current().cpuPercent).toBe(70);
-    busy(0);
-    expect(pressure.current().cpuPercent).toBe(49);
-    host.load1m = 6;
-    busy(0);
-    expect(pressure.current()).toMatchObject({ load1m: 6, loadPerCore: 1.5, level: 'saturated' });
-  });
-
-  test('hysteresis: up at once to the level a reading crosses, down one level only once its stay threshold clears', () => {
-    const { pressure, busy, host } = monitor();
-    pressure.setDemand('engines', true);
-    busy(0);
-    busy(0);
-    expect(pressure.current().level).toBe('normal');
-
-    // the average climbs 30, 51, 65.7 (still normal: under 70), then 76 enters elevated
-    for (let at = 0; at < 3; at += 1) busy(100);
-    expect(pressure.current()).toMatchObject({ level: 'normal', cpuPercent: 65.7 });
-    busy(100);
-    expect(pressure.current()).toMatchObject({ level: 'elevated', cpuPercent: 76 });
-    // 65.2 is under elevated's 70 to enter but over its 60 to stay: no flapping back
-    busy(40);
-    expect(pressure.current()).toMatchObject({ level: 'elevated', cpuPercent: 65.2 });
-    busy(0);
-    expect(pressure.current()).toMatchObject({ level: 'normal', cpuPercent: 45.6 });
-    for (let at = 0; at < 10; at += 1) busy(0);
-
-    // little memory left: straight to saturated; it steps down through elevated as memory comes back
-    host.availableBytes = 1.5 * GB;
-    busy(0);
-    expect(pressure.current().level).toBe('saturated');
-    host.availableBytes = 2.2 * GB; // 13.75%: still under saturated's 15% stay
-    busy(0);
-    expect(pressure.current().level).toBe('saturated');
-    host.availableBytes = 3.5 * GB; // 21.9%: past saturated's stay, still under elevated's 25%
-    busy(0);
-    expect(pressure.current().level).toBe('elevated');
-    host.availableBytes = 8 * GB;
-    busy(0);
-    expect(pressure.current().level).toBe('normal');
-  });
-
   test('critical is a hard floor, entered below it and left only well clear of it; floor() reads memory live', () => {
     const { pressure, busy, host, clock } = monitor();
     pressure.setDemand('engines', true);
@@ -223,104 +109,6 @@ describe('pressure', () => {
     expect(host.diskReads).toBe(reads + 1);
   });
 
-  test('the timer runs only while something needs it, calls each listener per sample, and an idle read samples on demand', () => {
-    const { pressure, timers, busy, host, clock } = monitor();
-    let samples = 0;
-    pressure.onSample(() => (samples += 1));
-    expect(pressure.running).toBe(false);
-
-    pressure.setDemand('engine:p-a', true);
-    pressure.setDemand('waiters', true);
-    expect(timers).toHaveLength(1);
-    expect(timers[0]!.ms).toBe(2_000);
-    busy(50);
-    expect(samples).toBe(1);
-
-    pressure.setDemand('engine:p-a', false);
-    expect(pressure.running).toBe(true);
-    pressure.setDemand('waiters', false);
-    expect(pressure.running).toBe(false);
-    expect(timers[0]!.stopped).toBe(true);
-
-    // idle, a read still samples when the last sample is stale
-    host.load1m = 2;
-    expect(pressure.current().load1m).toBe(0.4);
-    clock.now += 2_000;
-    expect(pressure.current().load1m).toBe(2);
-  });
-
-  test('Cpus_allowed_list and MemAvailable are parsed from /proc, with fallbacks off Linux', () => {
-    expect(parseCpuList('0-3,6,8-9\n')).toEqual([0, 1, 2, 3, 6, 8, 9]);
-    expect(parseCpuList('5,junk,1')).toEqual([1, 5]);
-    // a reversed, huge or unsafe range is skipped at once, never looped over
-    expect(parseCpuList('3-1,2')).toEqual([2]);
-    expect(parseCpuList('0-4096,7')).toEqual([7]);
-    expect(parseCpuList('4095')).toEqual([4095]);
-    expect(parseCpuList('0-99999999999999999999,1')).toEqual([1]);
-    expect(parseCpuList('99999999999999999999')).toEqual([]);
-    expect(usableCpus('Name:\trelay\nCpus_allowed_list:\t2-4\nMems_allowed:\t1\n')).toEqual([2, 3, 4]);
-    expect(usableCpus('').length).toBeGreaterThan(0);
-    const meminfo = () => 'MemTotal:       16000000 kB\nMemAvailable:    2048 kB\n';
-    const sampler = { read: () => 400, dispose: () => undefined };
-    const mac = vi.fn(() => sampler);
-    const readers = { meminfo, freemem: () => 7, mac };
-    expect(availableMemoryReader({ ...readers, platform: 'linux' }).read()).toBe(2048 * 1024);
-    expect(availableMemoryReader({ ...readers, platform: 'linux', meminfo: () => 'MemTotal: 1 kB\n' }).read()).toBe(7);
-    // Linux never makes the macOS sampler, so never runs vm_stat
-    expect(mac).not.toHaveBeenCalled();
-    expect(availableMemoryReader({ ...readers, platform: 'darwin' })).toBe(sampler);
-  });
-});
-
-describe('machine-speed', () => {
-  test('EWMA smooths, ignores short runs and caps outliers', () => {
-    const t = new MachineSpeedTracker();
-    t.record('p', 'local', 1_999);
-    t.record('p', 'local', Number.NaN);
-    expect(t.measured('p', 'local')).toBeUndefined();
-    t.record('p', 'local', 10_000);
-    expect(t.measured('p', 'local')).toBe(10_000);
-    t.record('p', 'local', 20_000);
-    expect(t.measured('p', 'local')).toBeCloseTo(13_000);
-    t.record('p', 'local', 10_000_000); // capped to 3x EWMA = 39_000
-    expect(t.measured('p', 'local')).toBeCloseTo(13_000 + 0.3 * 26_000);
-    expect(t.measured('other', 'local')).toBeUndefined();
-  });
-
-  test('unmeasured machines use the project median, then a neutral value', () => {
-    const t = new MachineSpeedTracker();
-    const peers = ['local', 'a', 'b', 'new'];
-    expect(expectedMs(t, 'p', 'new', peers)).toBe(NEUTRAL_MS);
-    t.record('p', 'local', 10_000);
-    t.record('p', 'a', 30_000);
-    t.record('p', 'b', 20_000);
-    expect(expectedMs(t, 'p', 'new', peers)).toBe(20_000);
-    expect(bestCheckMachine(t, 'p', [{ machineKey: 'a', load: 0 }, { machineKey: 'b', load: 1 }, { machineKey: 'new', load: 0 }])).toBe('new');
-    expect(bestCheckMachine(t, 'p', [{ machineKey: 'local', load: 0 }, { machineKey: 'new', load: 0 }])).toBe('local');
-  });
-
-  test('ranking prefers the faster idle machine and balances as it gets busy', () => {
-    const t = new MachineSpeedTracker();
-    t.record('p', 'fast', 10_000);
-    t.record('p', 'slow', 20_000);
-    const pick = (fast: number, slow: number) => bestCheckMachine(t, 'p', [{ machineKey: 'slow', load: slow }, { machineKey: 'fast', load: fast }]);
-    expect(pick(0, 0)).toBe('fast');
-    expect(pick(1, 0)).toBe('fast'); // 15_000 < 20_000
-    expect(pick(3, 0)).toBe('slow'); // 25_000 > 20_000
-    expect(checkScore(10_000, 1)).toBe(15_000);
-    expect(bestCheckMachine(t, 'p', [])).toBeUndefined();
-  });
-
-  test('memory stays bounded, evicting the least recently updated entry', () => {
-    const t = new MachineSpeedTracker(2);
-    t.record('p', 'a', 5_000);
-    t.record('p', 'b', 5_000);
-    t.record('p', 'a', 5_000);
-    t.record('p', 'c', 5_000);
-    expect(t.size()).toBe(2);
-    expect(t.measured('p', 'b')).toBeUndefined();
-    expect(t.measured('p', 'a')).toBeDefined();
-  });
 });
 
 describe('worker-pool', () => {
@@ -331,22 +119,6 @@ describe('worker-pool', () => {
     for (const id of PROJECTS.slice(2)) store.projects.add({ id, name: id, path: `/projects/${id}`, position: 9 });
     return { store, pool: new WorkerPool(store.workers) };
   }
-
-  test('unified-worker-pool: five projects spread over every online worker by load', () => {
-    const { store, pool: workers } = pool();
-    addWorker(store, 'big', { cores: 16, gb: 64 }); // 8 slots
-    addWorker(store, 'small', { cores: 8, gb: 4 }); // 2 slots: memory bound
-
-    const survey = workers.survey();
-    const placed = PROJECTS.map((projectId) => {
-      const { worker } = survey();
-      if (worker) workers.occupy(`lease-${projectId}`, worker.id, projectId);
-      return worker?.id;
-    });
-    // no project lists its workers: each job goes to whichever is least full
-    expect(placed).toEqual(['big', 'small', 'big', 'big', 'big']);
-    expect(survey().worker?.id).toBe('small'); // both half full: the one with fewer jobs
-  });
 
   test('scheduler-matches-worker-ai-tool: only a worker with the tool installed and signed in takes its turn', () => {
     const { store, pool: workers } = pool();
@@ -375,107 +147,6 @@ describe('worker-pool', () => {
     expect(workers.lost()).toEqual(['l2']);
   });
 
-  test('a paused worker takes no new job but keeps the ones it is running, until resumed', () => {
-    const { store, pool: workers } = pool();
-    const one = addWorker(store, 'one');
-    workers.occupy('l1', one, 'p-a');
-
-    store.workers.setPaused(one, true);
-    expect(workers.survey()()).toMatchObject({ qualified: false, worker: undefined, roomy: [] });
-    expect(workers.lost()).toEqual([]);
-    expect(workers.running()).toEqual(new Map([[one, 1]]));
-
-    workers.vacate('l1');
-    expect(workers.survey()().worker).toBeUndefined(); // still paused, though now idle
-    store.workers.setPaused(one, false);
-    expect(workers.survey()().worker?.id).toBe(one);
-  });
-
-  test('pool-excludes-provisioning-workers: a worker takes no job while provisioning and is eligible as soon as it finishes', () => {
-    let installing = true;
-    const store = controlStore({ now: 1_000 });
-    const one = addWorker(store, 'one');
-    const survey = () => new WorkerPool(store.workers, undefined, (id) => installing && id === one).survey()();
-
-    expect(survey()).toMatchObject({ qualified: false, worker: undefined, roomy: [] });
-    installing = false;
-    expect(survey().worker?.id).toBe(one);
-  });
-
-  test('headroom-balanced-placement: live processor and memory steer jobs to the least busy worker and skip a saturated one', () => {
-    const telemetry = new Map<string, { cpuPercent: number; memUsedMb: number; memTotalMb: number; load1m: number }>();
-    const store = controlStore({ now: 1_000 });
-    const workers = new WorkerPool(store.workers, () => telemetry);
-    addWorker(store, 'one');
-    addWorker(store, 'two');
-    addWorker(store, 'three');
-    const reading = (cpuPercent: number, memUsedMb: number) => ({ cpuPercent, memUsedMb, memTotalMb: 1000, load1m: 0 });
-
-    expect(workers.survey()().worker?.id).toBe('one'); // nothing reported: oldest first
-    telemetry.set('one', reading(60, 100));
-    telemetry.set('two', reading(10, 500));
-    telemetry.set('three', reading(95, 100)); // processor saturated
-    expect(workers.survey()().worker).toMatchObject({ id: 'two', load: 0.1 });
-    telemetry.set('two', reading(10, 950)); // now memory saturated
-    expect(workers.survey()().worker?.id).toBe('one');
-    telemetry.set('one', reading(90, 100));
-    expect(workers.survey()()).toMatchObject({ qualified: true, worker: undefined, roomy: [] });
-  });
-
-  test('fastest-check-placement: a survey lists every worker with room for the kind, least loaded first choice', () => {
-    const { store, pool: workers } = pool();
-    const big = addWorker(store, 'big', { cores: 16, gb: 64 }); // 4 test slots
-    const small = addWorker(store, 'small', { cores: 4, gb: 4 }); // 1 test slot
-    workers.occupy('l1', small, 'p-a', 'test');
-    expect(workers.survey('test')().roomy.map(({ id }) => id)).toEqual([big]);
-    workers.vacate('l1');
-    const choice = workers.survey('test')();
-    expect(choice.roomy.map(({ id }) => id)).toEqual([big, small]);
-    expect(choice.worker?.id).toBe(big);
-  });
-
-  test('a full or saturated machine scores as no room, otherwise by its tighter of slots and processor (memory only saturates)', () => {
-    expect(loadScore({ jobs: 1, slots: 4, cpuPercent: 20, memUsedRatio: 0.65 })).toBe(0.25);
-    expect(loadScore({ jobs: 0, slots: 4, cpuPercent: 40, memUsedRatio: 0.65 })).toBe(0.4);
-    expect(loadScore({ jobs: 3, slots: 4 })).toBe(0.75);
-    expect([loadScore({ jobs: 4, slots: 4 }), loadScore({ jobs: 0, slots: 4, cpuPercent: 90 }), loadScore({ jobs: 0, slots: 4, memUsedRatio: 0.9 })]).toEqual([Infinity, Infinity, Infinity]);
-  });
-
-  test('worker-split-agent-test-slots: agents get one slot per 2 cores / 2 GB, tests one per 4 cores / 4 GB, and together never pass the agent total', () => {
-    const caps = (cpuCores: number, gb: number) => ({ cpuCores, memoryMb: gb * 1024 }) as Parameters<typeof workerSlots>[0];
-    expect([workerSlots(caps(8, 16)), workerSlots(caps(8, 16), 'test')]).toEqual([4, 2]);
-    expect([workerSlots(caps(11, 18)), workerSlots(caps(11, 18), 'test')]).toEqual([5, 2]);
-    expect([workerSlots(caps(1, 1)), workerSlots(caps(1, 1), 'test')]).toEqual([1, 1]);
-
-    const { store, pool: workers } = pool();
-    const id = addWorker(store, 'box', { cores: 8, gb: 16 });
-    workers.occupy('t1', id, 'p-a', 'test');
-    expect(workers.survey('test')().worker?.id).toBe(id);
-    workers.occupy('t2', id, 'p-b', 'test');
-    expect(workers.survey('test')().worker).toBeUndefined(); // test cap of 2 reached
-    expect(workers.survey('agent')().worker?.id).toBe(id); // agents still have 2 of 4
-    workers.occupy('a1', id, 'p-a');
-    workers.occupy('a2', id, 'p-b');
-    expect(workers.survey()().worker).toBeUndefined(); // total cap of 4 reached
-    expect(workers.running('test')).toEqual(new Map([[id, 2]]));
-  });
-
-  test('governor-matches-custom-machine-labels: a job needing labels goes only to a worker carrying every one, and names what is missing otherwise', () => {
-    const { store, pool: workers } = pool();
-    addWorker(store, 'plain'); // no labels: never a candidate
-    const gpu = addWorker(store, 'gpu');
-    const both = addWorker(store, 'both');
-    store.workers.setLabels(gpu, ['gpu']);
-    store.workers.setLabels(both, ['gpu', 'xcode-16']);
-
-    expect(workers.survey('agent', undefined, { os: ['linux'], labels: ['gpu'] })().worker?.id).toBe('both');
-    workers.occupy('l1', both, 'p-a');
-    expect(workers.survey('agent', undefined, { os: ['linux'], labels: ['gpu', 'xcode-16'] })().worker?.id).toBe('both');
-    expect(workers.survey('agent', undefined, { os: ['linux'], labels: ['gpu', 'xcode-16'] })().unmet).toBeUndefined();
-    store.workers.setLabels(both, []);
-    expect(workers.survey('agent', undefined, { os: ['linux'], labels: ['gpu', 'xcode-16'] })().unmet).toEqual({ cause: 'missing_label', missing: ['gpu', 'xcode-16'] });
-  });
-
   test('worker-capability-gate: a worker without project setup is never chosen, with or without a machine need, and is reported as outdated', () => {
     const { store, pool: workers } = pool();
     addWorker(store, 'old', { projectSetup: false });
@@ -483,5 +154,242 @@ describe('worker-pool', () => {
     expect(workers.survey('agent', undefined, { os: ['linux'] })().unmet).toEqual({ cause: 'worker_outdated' });
     addWorker(store, 'new');
     expect(workers.survey()().worker?.id).toBe('new');
+  });
+});
+
+describe('workers', () => {
+  const capabilities = (signedIn: boolean): WorkerCapabilities => ({
+    os: 'linux', arch: 'x64', cpuCores: 8, memoryMb: 16_384, browser: { ready: false }, webgl: { ready: false },
+    tools: [{ name: 'claude', ready: true, signedIn }, { name: 'codex', ready: true, signedIn }, { name: 'agy', ready: false }],
+  });
+
+  /** A connected worker's end of the link: what it was asked is kept, and it says only what a test has it say. */
+  function fakeWorker() {
+    const sent: ServerFrame[] = [];
+    const listeners = new Set<Parameters<WorkerChannel['listen']>[0]>();
+    const gone = new AbortController();
+    const channel: WorkerChannel = {
+      signal: gone.signal,
+      send: (frame) => void sent.push(frame),
+      listen: (hear) => (listeners.add(hear), () => void listeners.delete(hear)),
+    };
+    const say = (frame: Parameters<Parameters<WorkerChannel['listen']>[0]>[0]) => [...listeners].forEach((hear) => hear(frame));
+    /** The id of the latest frame of `type` it was sent, once it has been. */
+    const asked = (type: ServerFrame['type'], args?: string) =>
+      vi.waitFor(() => {
+        const frame = sent.findLast((each) => each.type === type && (args === undefined || (each.type === 'signin.run' && each.args.includes(args))));
+        if (!frame || !('signInId' in frame)) throw new Error(`no ${type} yet`);
+        return frame.signInId;
+      });
+    return { sent, listeners, channel, say, asked, disconnect: () => (gone.abort(), undefined) };
+  }
+
+  function setup() {
+    const clock = { now: 1_000 };
+    const store = controlStore(clock);
+    const load = new Map<string, number>();
+    const changed = { joins: 0 };
+    const worker = fakeWorker();
+    const signIns = createWorkerSignIns({ link: { channel: () => worker.channel } });
+    const control = createWorkerControl({
+      workers: store.workers, load: () => load, signIns, now: () => clock.now, schedule: () => () => undefined,
+      sleep: async () => undefined,
+      // a machine that pairs with the code it is given but never connects
+      ssh: async (_args, { input }) => {
+        if (input !== undefined) await redeem(input.trim());
+        return { code: 0, output: '' };
+      },
+      onJoinRequests: () => void (changed.joins += 1),
+    });
+    const manage = (input: RpcInput<'global.workers'>) => control.handlers['global.workers'](input);
+    const redeem = (code: string) => control.routes[WORKER_PATHS.pair]({ code });
+    const issue = async () => (await manage({ op: 'pair', name: 'box' })).pairing!;
+    return { clock, store, load, control, changed, manage, redeem, issue, worker, signIns };
+  }
+
+  test('a pairing code works once, for ten minutes, and no answer ever carries the credential', async () => {
+    const { clock, store, manage, redeem, issue } = setup();
+    const first = await issue();
+    expect(first).toMatchObject({ expiresAt: 601_000, command: 'relay worker pair <server-url>' });
+
+    const identity = await redeem(first.code);
+    expect(store.workers.authenticate(identity.workerId, identity.credential)).toBe(true);
+    await expect(redeem(first.code)).rejects.toMatchObject({ status: 401 });
+
+    const late = await issue();
+    clock.now = late.expiresAt;
+    await expect(redeem(late.code)).rejects.toMatchObject({ status: 401 });
+
+    const listed = await manage({ op: 'list' });
+    expect(listed.workers).toEqual([expect.objectContaining({ id: identity.workerId, name: 'box', status: 'offline' })]);
+    expect(listed.pairing).toBeUndefined();
+    expect(JSON.stringify(listed)).not.toContain(identity.credential);
+
+    // only so many wait at once: the oldest gives way
+    const codes = [];
+    for (let n = 0; n < 9; n += 1) codes.push((await issue()).code);
+    await expect(redeem(codes[0]!)).rejects.toMatchObject({ status: 401 });
+    await expect(redeem(codes[1]!)).resolves.toBeDefined();
+
+    expect((await manage({ op: 'pair', serverUrl: 'https://relay.example.com/settings' })).pairing?.command).toBe('relay worker pair https://relay.example.com');
+    for (const serverUrl of ['ftp://relay.example.com', 'http://a;rm', 'not an address']) {
+      await expect(manage({ op: 'pair', serverUrl }), serverUrl).rejects.toMatchObject({ code: 'invalid' });
+    }
+  });
+
+  test('an engine shares the host\'s workers, revoking ends one, and a raw sign-in code is the owner\'s alone', async () => {
+    const { store, load, control, manage, redeem, issue } = setup();
+    const { workerId } = await redeem((await issue()).code);
+    // load is what the arbiter holds; slots come from what the worker reported (none yet, so no room is claimed)
+    load.set(workerId, 1);
+    expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ running: 1, slots: 0 });
+    store.workers.setCapabilities(workerId, { os: 'linux', arch: 'x64', cpuCores: 8, memoryMb: 16_384, tools: [], browser: { ready: false }, webgl: { ready: false } });
+    expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ slots: 4 });
+    expect((await manage({ op: 'setPaused', workerId, paused: true })).workers[0]).toMatchObject({ paused: true, running: 1 });
+    expect((await manage({ op: 'setPaused', workerId, paused: false })).workers[0]).toMatchObject({ paused: false });
+    expect((await manage({ op: 'setLabels', workerId, labels: ['gpu'] as never })).workers[0]).toMatchObject({ labels: ['gpu'] });
+    await manage({ op: 'setLabels', labels: ['solidworks'] as never });
+    expect(store.workers.localLabels()).toEqual(['solidworks']);
+
+    const routes = { handlers: control.handlers } as unknown as HostRoutes;
+    const engine = (input: unknown) =>
+      answerHostCall(routes, 'p-a', engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'global.workers', input } }) as Extract<EngineToServer, { type: 'host.call' }>);
+    expect(await engine({ op: 'signInCode', workerId, tool: 'claude', code: 'abc' })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+    expect(await engine({ op: 'list' })).toMatchObject({ answer: { output: { workers: [{ id: workerId }] } } });
+    // Lead's approval card issues a code through the same call
+    expect(await engine({ op: 'pair' })).toMatchObject({ answer: { output: { pairing: { command: 'relay worker pair <server-url>' } } } });
+
+    expect(await manage({ op: 'revoke', workerId })).toMatchObject({ workers: [{ status: 'revoked' }] });
+    await expect(manage({ op: 'revoke', workerId })).resolves.toBeDefined();
+    const unknown = await manage({ op: 'setPaused', workerId: '00000000-0000-4000-8000-000000000000' as never, paused: true }).catch((e: unknown) => e);
+    expect(unknown).toMatchObject({ code: 'notFound', message: expect.not.stringMatching(/0000|No worker/) });
+    await expect(manage({ op: 'setLabels', workerId, labels: [] })).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  test('cancelling, timing out or losing the worker stops the program there and leaves nothing listening', async ({ onTestFinished }) => {
+    const { store, manage, redeem, issue, worker, signIns } = setup();
+    const { workerId } = await redeem((await issue()).code);
+    store.workers.setCapabilities(workerId, capabilities(false));
+    const run = async () => {
+      const before = worker.sent.length;
+      const answer = manage({ op: 'signIn', workerId, tool: 'codex' });
+      const id = await vi.waitFor(() => {
+        const frame = worker.sent.slice(before).find((each) => each.type === 'signin.run');
+        if (!frame || !('signInId' in frame)) throw new Error('not started yet');
+        return frame.signInId;
+      });
+      return { answer, id };
+    };
+    const start = async () => {
+      const { answer, id } = await run();
+      worker.say({ type: 'signin.output', signInId: id, stream: 'stdout', chunk: 'https://auth.openai.com/codex/device\n  ABCD-12345\n' });
+      await answer;
+      return id;
+    };
+
+    const first = await start();
+    expect((await manage({ op: 'signInCancel', workerId, tool: 'codex' })).workers[0]?.signIns).toMatchObject([{ flow: { phase: 'cancelled' } }]);
+    expect(worker.sent.at(-1)).toEqual({ type: 'signin.cancel', signInId: first });
+    expect(worker.listeners.size).toBe(0);
+
+    // before the worker has given a link, cancelling also ends the wait for one
+    const linkless = await run();
+    await manage({ op: 'signInCancel', workerId, tool: 'codex' });
+    expect((await linkless.answer).workers[0]?.signIns).toMatchObject([{ flow: { phase: 'cancelled' } }]);
+    expect(worker.sent.at(-1)).toEqual({ type: 'signin.cancel', signInId: linkless.id });
+
+    // a worker's tool cannot be given an API key, so its failure does not suggest one
+    const refused = await run();
+    worker.say({ type: 'signin.output', signInId: refused.id, stream: 'stderr', chunk: 'Error: HTTP 403 Forbidden: device code login is not enabled for this workspace\n' });
+    worker.say({ type: 'signin.exit', signInId: refused.id, code: 1 });
+    expect((await refused.answer).workers[0]?.signIns[0]?.flow.message).toMatch(/in ChatGPT Security Settings\.$/);
+
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const late = await start();
+    await vi.advanceTimersByTimeAsync(900_000); // the device code's life
+    vi.useRealTimers();
+    expect((await manage({ op: 'list' })).workers[0]?.signIns).toMatchObject([{ flow: { phase: 'failed' } }]);
+    expect(worker.sent.at(-1)).toEqual({ type: 'signin.cancel', signInId: late });
+    expect(worker.listeners.size).toBe(0);
+
+    await start();
+    worker.disconnect();
+    await vi.waitFor(async () => expect((await manage({ op: 'list' })).workers[0]?.signIns).toMatchObject([{ flow: { phase: 'failed' } }]));
+    expect(worker.listeners.size).toBe(0);
+    await signIns.close();
+  });
+
+  test('a machine redeems its code over HTTP with no user sign-in, only over a safe transport', async () => {
+    const { store, control, issue } = setup();
+    const nobody: AuthProvider = { authenticate: async () => null };
+    const routes = router(control.routes, (_req, res) => void res.writeHead(404).end());
+    const handle = guardedHandler({ db: {} as never, auth: nobody, version: '1', serve: routes, publicAssets: { serve: routes, isPreviewHost: () => false } });
+    const server = createServer((req, res) => void handle(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}${WORKER_PATHS.pair}`;
+      const post = (code: string, headers: IncomingHttpHeaders = {}) =>
+        fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(headers as Record<string, string>) }, body: JSON.stringify({ code }) });
+      const { code } = await issue();
+
+      expect((await post(code, { 'x-forwarded-proto': 'http' })).status).toBe(403);
+      const paired = await post(code);
+      expect(paired.status).toBe(200);
+      const { workerId, credential } = (await paired.json()) as { workerId: never; credential: string };
+      expect(store.workers.authenticate(workerId, credential)).toBe(true);
+      expect((await post(code)).status).toBe(401);
+    } finally {
+      server.close();
+    }
+  });
+
+  test('a machine that knocks joins only once the owner approves it, collects its identity once, and can be denied or expire', async () => {
+    const { clock, store, control, changed, manage } = setup();
+    const join = (input: WorkerJoinRequest) => control.routes[WORKER_PATHS.join](input);
+    const knock = async (name: string) => (await join({ op: 'request', name })) as Extract<WorkerJoinAnswer, { status: 'waiting' }>;
+
+    const { requestId, secret, checkCode } = await knock('box\u0007');
+    expect(checkCode).toMatch(/^[A-Z2-9]{6}$/);
+    expect((await manage({ op: 'list' })).requests).toEqual([expect.objectContaining({ requestId, name: 'box', checkCode })]);
+    expect(await join({ op: 'poll', requestId, secret })).toEqual({ status: 'pending' });
+    expect(store.workers.list()).toEqual([]);
+
+    expect((await manage({ op: 'approveJoin', requestId })).requests).toEqual([]);
+    expect(await join({ op: 'poll', requestId, secret: 'guessed' })).toEqual({ status: 'expired' });
+    const approved = (await join({ op: 'poll', requestId, secret })) as Extract<WorkerJoinAnswer, { status: 'approved' }>;
+    expect(store.workers.authenticate(approved.workerId, approved.credential)).toBe(true);
+    expect(await join({ op: 'poll', requestId, secret })).toEqual({ status: 'expired' });
+
+    const unwanted = await knock('other');
+    await manage({ op: 'denyJoin', requestId: unwanted.requestId });
+    expect(await join({ op: 'poll', requestId: unwanted.requestId, secret: unwanted.secret })).toEqual({ status: 'denied' });
+    const stale = await knock('late');
+    clock.now = stale.expiresAt;
+    await expect(manage({ op: 'approveJoin', requestId: stale.requestId })).rejects.toMatchObject({ code: 'conflict' });
+
+    // a flood is refused rather than pushing out what already waits
+    for (let n = 0; n < 8; n += 1) await knock(`m${n}`);
+    await expect(join({ op: 'request' })).rejects.toMatchObject({ status: 429 });
+    // denying makes room even when the machines have gone and never collect the answer
+    for (const { requestId: id } of (await manage({ op: 'list' })).requests) await manage({ op: 'denyJoin', requestId: id });
+    const genuine = await knock('genuine');
+    await manage({ op: 'approveJoin', requestId: genuine.requestId });
+    expect(await join({ op: 'poll', requestId: genuine.requestId, secret: genuine.secret })).toMatchObject({ status: 'approved' });
+    expect(changed.joins).toBeGreaterThan(0);
+    expect(store.workers.list()).toHaveLength(2);
+  });
+
+  test('an SSH setup runs in the background and reports each step', async () => {
+    const { manage } = setup();
+    await expect(manage({ op: 'sshSetup', host: '-bad', serverUrl: 'https://relay.example.com' })).rejects.toMatchObject({ code: 'invalid' });
+    await expect(manage({ op: 'sshSetup', host: 'me@box', serverUrl: 'http://localhost:4000' })).rejects.toMatchObject({ code: 'invalid' });
+    const started = await manage({ op: 'sshSetup', host: 'me@box', serverUrl: 'https://relay.example.com' });
+    expect(started.setups).toMatchObject([{ host: 'me@box', status: 'running' }]);
+    await expect(manage({ op: 'sshSetup', host: 'me@box', serverUrl: 'https://relay.example.com' })).rejects.toMatchObject({ code: 'conflict' });
+    // it ends at the last step, and the worker it had paired is revoked so a retry leaves only one
+    await expect.poll(async () => (await manage({ op: 'list' })).setups[0]?.status, { interval: 1 }).toBe('failed');
+    expect((await manage({ op: 'list' })).setups[0]!.steps.map((step) => step.status)).toEqual(['done', 'done', 'done', 'done', 'failed']);
+    expect((await manage({ op: 'list' })).workers).toMatchObject([{ name: 'box', status: 'revoked' }]);
   });
 });

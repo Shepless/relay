@@ -268,7 +268,7 @@ function startBrowserCodeFlow(ctx: AuthDriverContext, hooks: AuthDriverHooks, co
 }
 
 /** Piped-stdio auth driver for Claude Code (`claude auth login --claudeai|--console|--sso` with `BROWSER=true`). */
-export class ClaudeAuthDriver implements AuthDriver {
+class ClaudeAuthDriver implements AuthDriver {
   readonly key = 'claude';
 
   async start(ctx: AuthDriverContext, hooks: AuthDriverHooks): Promise<AuthDriverHandle> {
@@ -304,7 +304,7 @@ export class ClaudeAuthDriver implements AuthDriver {
 }
 
 /** Piped-stdio auth driver for Antigravity (`agy acp --login` with Google OAuth code/callback paste). */
-export class AgyAuthDriver implements AuthDriver {
+class AgyAuthDriver implements AuthDriver {
   readonly key = 'agy';
 
   async start(ctx: AuthDriverContext, hooks: AuthDriverHooks): Promise<AuthDriverHandle> {
@@ -353,7 +353,7 @@ export class AgyAuthDriver implements AuthDriver {
 }
 
 /** Piped-stdio auth driver for Codex (`codex login --device-auth`, `--with-api-key` secret sync, and `codex logout`). */
-export class CodexAuthDriver implements AuthDriver {
+class CodexAuthDriver implements AuthDriver {
   readonly key = 'codex';
 
   constructor(private readonly now: () => number = Date.now) {}

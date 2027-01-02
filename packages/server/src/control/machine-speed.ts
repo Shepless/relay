@@ -8,7 +8,7 @@ const MIN_SAMPLE_MS = 2_000;
 const EWMA_ALPHA = 0.3;
 /** A sample is clamped to this multiple of the current EWMA so one spike cannot dominate. */
 const OUTLIER_CAP = 3;
-export const NEUTRAL_MS = 60_000;
+const NEUTRAL_MS = 60_000;
 const LOAD_WEIGHT = 0.5;
 const MAX_ENTRIES = 512;
 
@@ -61,11 +61,11 @@ export class MachineSpeedTracker {
 }
 
 /** Expected check duration: measured EWMA, else the project's typical speed, else neutral. */
-export function expectedMs(tracker: MachineSpeedTracker, projectId: string, machineKey: string, peers: readonly string[]): number {
+function expectedMs(tracker: MachineSpeedTracker, projectId: string, machineKey: string, peers: readonly string[]): number {
   return tracker.measured(projectId, machineKey) ?? tracker.projectMedian(projectId, peers) ?? NEUTRAL_MS;
 }
 
-export function checkScore(expected: number, load: number): number {
+function checkScore(expected: number, load: number): number {
   return expected * (1 + LOAD_WEIGHT * Math.max(0, load));
 }
 

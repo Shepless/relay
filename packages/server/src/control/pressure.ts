@@ -253,7 +253,7 @@ interface MemoryReaders {
  * free plus inactive pages from the cached `vm_stat` sampler on macOS, else `os.freemem()`. On macOS `os.freemem()`
  * leaves out reclaimable cache, so an idle Mac would read as full; the sampler uses it only as its fallback.
  */
-export function availableMemoryReader({ platform, meminfo, freemem, mac }: MemoryReaders): MemorySampler {
+function availableMemoryReader({ platform, meminfo, freemem, mac }: MemoryReaders): MemorySampler {
   if (platform === 'darwin') return mac();
   return { read: () => memAvailableOf(meminfo()) ?? freemem(), dispose: () => undefined };
 }

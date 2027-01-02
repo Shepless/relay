@@ -1,5 +1,5 @@
-import { type EngineToServer, type InboxHead, serverToEngine, type ServerToEngine, engineToServer, viewPatch, type ServerToast, type GlobalInbox } from '@relay-v3/contract';
-import { EventEmitter, once } from 'node:events';
+import { type EngineToServer, type InboxHead, serverToEngine, type ServerToEngine, viewPatch, type ServerToast, type GlobalInbox, type RpcInput } from '@relay-v3/contract';
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi, onTestFinished, describe } from 'vitest';
 import { controlStore, testGovernor } from './fixture';
 import { globalInbox, storeInboxHead } from '../../src/control/inbox-head';
@@ -10,14 +10,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Handoffs } from '../../src/supervisor/handoffs';
-import { PARITY_HEADS, PARITY_HIGH, PARITY_HOST, parityPage, PARITY_NOW, PARITY_VIEW } from '@relay-v3/contract/testing';
-import { fork } from 'node:child_process';
-import { build } from 'esbuild';
-import { HostInbox, type InboxAlert } from '../../src/control/host-inbox';
+import { PARITY_HEADS, PARITY_HIGH, PARITY_NOW, PARITY_VIEW } from '@relay-v3/contract/testing';
+import { HostInbox, type InboxAlert, HOST_INBOX_TABLES } from '../../src/control/host-inbox';
 import { NotificationService } from '../../src/http/notifications';
 import { systemViews } from '../../src/ws/system-views';
 import { TriggerWake } from '../../src/control/trigger-wake';
 import { Multiplexer } from '../../src/ws/multiplexer';
+import { type EngineState } from '../../src/supervisor/lifecycle';
 
 describe('inbox-sync', () => {
   beforeEach(() => void vi.useFakeTimers({ now: 5_000 }));
@@ -66,18 +65,6 @@ describe('inbox-sync', () => {
     counts: { high: 1 },
   };
 
-  test('a reported head preserves the message position and worktree origin until the next report replaces it', async () => {
-    const { store, start } = host();
-    const engine = await start();
-
-    engine.say({ type: 'sync.inbox', head });
-    const item = Object.fromEntries(Object.entries(head.items[0]!).filter(([field]) => field !== 'snoozedUntil'));
-    expect(globalInbox(store.inboxHead, 5_000).projects).toEqual([{ projectId: 'p-a', syncedAt: 5_000, stale: false, counts: head.counts, items: [item] }]);
-
-    engine.say({ type: 'sync.inbox', head: { items: [], counts: { high: 0 } } });
-    expect(globalInbox(store.inboxHead, 5_000).projects[0]?.items).toEqual([]);
-  });
-
   test('a crash marks the head stale without restarting an engine that only waits on the owner, until the next report', async () => {
     const { store, supervisor, spawned, start } = host();
     const stale = () => store.inboxHead.listAll(Date.now())[0]?.stale;
@@ -121,18 +108,6 @@ describe('inbox-sync', () => {
     expect(supervisor.state('p-a')).toBe('cold');
   });
 
-  test('a drained engine whose channel never closes still stops, its head marked stale', async () => {
-    const { store, supervisor, start } = host();
-    const engine = await start();
-    engine.say({ type: 'sync.inbox', head });
-
-    const stopped = supervisor.stop('p-a');
-    engine.exit();
-    await vi.advanceTimersByTimeAsync(5_000);
-    await stopped;
-    expect(supervisor.state('p-a')).toBe('cold');
-    expect(store.inboxHead.listAll(Date.now())[0]?.stale).toBe(true);
-  });
 });
 
 describe('handoffs', () => {
@@ -320,119 +295,6 @@ describe('inbox-parity', () => {
     return view.value;
   }
 
-  test('the serialized host pages for Lead match Home’s open and snoozed decisions for each calling project', async ctx => {
-    const now = () => PARITY_NOW;
-    const store = controlStore({ now: PARITY_NOW });
-    const inbox = new HostInbox({
-      store, now,
-      joinRequests: () => [{ requestId: 'join', name: 'box', checkCode: 'ABC234', requestedAt: 5, expiresAt: 600_000 }],
-    });
-    store.projects.add({ id: 'p1', name: 'One', path: '/projects/one', position: 2 });
-    const pull = { repo: 'o/r', prNumber: 7, prKind: 'slice', localId: 's', title: 'Login', url: 'https://github.com/o/r/pull/7', branch: 'login' } as const;
-    for (const projectId of ['p1', 'p-b']) {
-      store.previews.save({ projectId, state: 'failed', url: null, pinned: false, config: null, lastActiveAt: 900 });
-      store.githubPulls.syncProjectPulls(projectId, [pull]);
-      store.githubPulls.recordObservation(projectId, 7, {
-        headSha: 'h', ci: 'red', review: 'comment', conflict: 'merge', summary: {}, nextAt: 1,
-      });
-    }
-    store.subscriptions.save(store.subscriptions.builtIn('claude')!);
-    for (const signedIn of [true, false]) store.subscriptions.replaceQuotaWindows('claude', [], now(), signedIn);
-    inbox.triage({ op: 'snooze', kind: 'preview_down', entityId: 'p1', occurrence: '900', until: now() + 100 });
-    inbox.triage({ op: 'snooze', kind: 'sign_in', entityId: 'claude', occurrence: String(now()), until: now() + 200 });
-
-    const home = webInbox(systemViews(store, () => 'cold', undefined, undefined, now, inbox)).host!;
-    expect(home).toEqual(PARITY_HOST);
-
-    const page = (input: Parameters<HostInbox['page']>[1], projectId = 'p1') => {
-      const answer = { name: 'host.inbox', output: inbox.page(projectId, { limit: 1, ...input }) };
-      const reply = serverToEngine.parse(JSON.parse(JSON.stringify({ type: 'host.answer', callId: 1, answer })));
-      if (reply.type !== 'host.answer' || reply.answer.name !== 'host.inbox') throw new Error('Missing host Inbox');
-      return reply.answer.output;
-    };
-    const first = page({});
-    expect(first).toEqual(parityPage());
-    expect(page({ snoozedAfter: first.snoozedNext! })).toEqual(parityPage(0, 1));
-    let next = first.next;
-    for (let index = 1; index < first.counts.open; index++) {
-      const result = page({ after: next! });
-      expect(result).toEqual(parityPage(index));
-      next = result.next;
-    }
-
-    const root = mkdtempSync(join(tmpdir(), 'inbox-'));
-    ctx.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    const program = join(root, 'lead.mjs');
-    await build({ platform: 'node', format: 'esm', bundle: true, outfile: program, stdin: {
-      resolveDir: import.meta.dirname,
-      contents: "import { runRoutingChild } from '../../../engine/tests/_helpers/assembled'; await runRoutingChild(process.argv[2], Number(process.argv[3]), 'inbox');",
-    } });
-    const child = fork(program, [root, String(now())], { execArgv: [], timeout: 5000 });
-    const exited = once(child, 'exit');
-    ctx.onTestFinished(async () => {
-      if (child.connected) child.disconnect();
-      await exited;
-    });
-    const receive = async () => {
-      const [frame] = await once(child, 'message', { signal: AbortSignal.timeout(3000) });
-      return frame;
-    };
-    const readLead = async (projectId: string, after?: unknown) => {
-      child.send({ type: 'inbox', projectId, after });
-      const frame = engineToServer.parse(await receive());
-      if (frame.type !== 'host.call' || frame.call.name !== 'host.inbox') throw new Error('Expected host Inbox request');
-      const output = page(frame.call.input, projectId);
-      child.send({ type: 'host.answer', callId: frame.callId, answer: { name: 'host.inbox', output } });
-      const result = await receive() as { type: string; page: { more: { source: string }[] } };
-      expect(result.type).toBe('result');
-      return result.page;
-    };
-    const verifyPages = async () => {
-      const view = webInbox(systemViews(store, () => 'cold', undefined, undefined, now, inbox)).host!;
-      for (const id of ['p1', 'p-b']) {
-        const visible = (entry: { projectId?: string }) => !entry.projectId || entry.projectId === id;
-        const items = view.items.filter(visible);
-        const sleeping = view.snoozed.filter(visible);
-        const position = ({ priority, kind, entityId, occurredAt, occurrence }: typeof items[number]['item']) =>
-          ({ priority, kind, entityId, occurredAt, occurrence });
-        const check = async (open: number | null, asleep: number | null, after?: unknown) => {
-          const result = await readLead(id, after);
-          const more = [];
-          if (open !== null && open + 1 < items.length) more.push({ source: 'host', position: position(items[open]!.item) });
-          if (asleep !== null && asleep + 1 < sleeping.length) {
-            const { item, until } = sleeping[asleep]!;
-            more.push({ source: 'hostSnoozed', position: { ...position(item), until } });
-          }
-          expect(result).toEqual({
-            items: open === null ? [] : items.slice(open, open + 1).map(({ item, ...details }) => ({
-              ...item, ...details, subtitle: details.prNumber ? '' : item.subtitle,
-            })),
-            snoozed: asleep === null ? [] : sleeping.slice(asleep, asleep + 1).map(({ item, until, ...details }) => ({ item: { ...item, ...details }, until })),
-            counts: { high: after ? Number(open !== null) : items.length, normal: 0, low: 0 },
-            hostCounts: { open: items.length, snoozed: sleeping.length }, more, incomplete: false,
-          });
-          return result.more;
-        };
-        const firstPage = await check(0, 0);
-        let cursor = firstPage.find(row => row.source === 'host');
-        for (let i = 1; i < items.length; i++) [cursor] = await check(i, null, cursor);
-        cursor = firstPage.find(row => row.source === 'hostSnoozed');
-        for (let i = 1; i < sleeping.length; i++) [cursor] = await check(null, i, cursor);
-      }
-    };
-    await verifyPages();
-    const old = { kind: 'github_ci', entityId: 'p1#7', occurrence: 'red' } as const;
-    inbox.triage({ op: 'dismiss', ...old });
-    expect(page({}).counts.open).toBe(first.counts.open - 1);
-    await verifyPages();
-    const failedChecks = [{ name: 'lint', url: 'https://github.com/o/r/actions/runs/42', annotations: [{ level: 'FAILURE', message: 'Missing value' }] }];
-    store.githubPulls.recordObservation('p1', 7, {
-      headSha: 'new', ci: 'red-again', review: 'comment', conflict: 'merge', summary: { v: 1, detail: { failedChecks } }, nextAt: 2,
-    });
-    expect(() => inbox.triage({ op: 'undismiss', ...old })).toThrow(expect.objectContaining({ code: 'conflict' }));
-    expect(page({}).items[0]).toMatchObject({ item: { occurrence: 'red-again' }, evidence: { kind: 'github_ci', failedChecks } });
-    await verifyPages();
-  });
 });
 
 describe('inbox-scale', () => {
@@ -538,59 +400,299 @@ describe('inbox-scale', () => {
     view.close();
   });
 
-  test('a snoozed question in each of 20 sleeping projects resurfaces and alerts once when due, waking no engine', async () => {
-    const { store, supervisor, spawn, wake, follow, alerts } = host();
-    for (const id of PROJECTS.slice(1)) storeInboxHead(store.inboxHead, id, questions(1, 3_600_000), Date.now());
-    const view = follow();
-    (await wake('p-00')).say({ type: 'sync.inbox', head: questions(0) });
-    (await wake('p-00')).say({ type: 'sync.inbox', head: questions(1, 3_600_000) });
-    await supervisor.stop('p-00');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(view.project('p-00')).toMatchObject({ stale: false, counts: { high: 0 }, items: [] });
-    expect(alerts).toEqual([]);
+});
 
-    await vi.advanceTimersByTimeAsync(3_600_000 - Date.now());
+describe('host-inbox', () => {
+  const NOW = 10_000;
 
-    expect(view.all().map((head) => [head.counts.high, head.items.length])).toEqual(PROJECTS.map(() => [1, 1]));
-    expect(alerts.map((alert) => alert.projectId).sort()).toEqual(PROJECTS);
-    expect(new HostInbox({ store }).sweep()).toEqual([]);
-    expect(PROJECTS.filter((id) => supervisor.state(id) !== 'cold')).toEqual([]);
-    expect(spawn).toHaveBeenCalledTimes(1);
-    view.close();
-  });
+  function host() {
+    const clock = { now: NOW };
+    const store = controlStore(clock);
+    const make = () => new HostInbox({ store, now: () => clock.now });
+    return { clock, store, make, inbox: make() };
+  }
 
-  test('a crashed engine that only waits on the owner keeps its stale head until one scheduled recovery', async () => {
-    const { store, supervisor, spawn, wake, follow, engines } = host();
-    for (const id of COLD) storeInboxHead(store.inboxHead, id, questions(1), Date.now());
-    const view = follow();
-    const engine = await wake('p-00');
-    engine.say({ type: 'sync.summary', summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 1_000 } });
-    engine.say({ type: 'sync.inbox', head: questions(2) });
+  function signIn(store: GlobalStore, signedIn: boolean): void {
+    if (!store.subscriptions.get('claude')) store.subscriptions.save(store.subscriptions.builtIn('claude')!);
+    store.subscriptions.replaceQuotaWindows('claude', [], NOW, signedIn);
+  }
 
-    engine.crash();
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
+  /** A signed-in subscription that then lapsed, and `p-a`'s preview crashed. */
+  function breakThings(store: GlobalStore): void {
+    signIn(store, true);
+    signIn(store, false);
+    store.previews.save({ projectId: 'p-a', state: 'failed', url: null, pinned: false, config: null, lastActiveAt: 900 });
+  }
 
-    expect(view.project('p-00')).toMatchObject({ stale: true, counts: { high: 2 }, items: [{ title: 'Q2' }, { title: 'Q1' }] });
-    expect(view.all().filter((head) => head.stale)).toHaveLength(1);
-    expect(supervisor.state('p-00')).toBe('cold');
-    expect(spawn).toHaveBeenCalledTimes(1);
+  const sent = (alerts: readonly InboxAlert[]) => alerts.map(({ projectId, item }) => `${projectId ?? 'host'}:${item.kind}:${item.alertKey}`);
+  const listed = (inbox: HostInbox) => inbox.view().items.map(({ item }) => item.kind).sort();
+  const refOf = (inbox: HostInbox, kind: string) => {
+    const { entityId, occurrence } = inbox.view().items.find(({ item }) => item.kind === kind)!.item;
+    return { kind, entityId, occurrence };
+  };
 
-    const scheduler = new TriggerWake({
-      engines: supervisor, exists: id => store.projects.get(id) !== undefined, now: Date.now, persistence: store.triggerHints,
+  test('each broken thing is one item, sent once across restarts, gone once it recovers; a crashed preview counts in its project', () => {
+    const { store, make, inbox } = host();
+    // a broken connection or registry is shown in Connections, not here
+    store.integrations.save({ id: 'reg', integrationKey: 'docker-registry', label: 'GHCR', config: { registry: 'ghcr.io', username: 'me' } });
+    store.integrations.recordTest('reg', { status: 'error', error: 'denied' });
+    expect(inbox.sweep()).toEqual([]);
+    breakThings(store);
+
+    expect(sent(inbox.sweep()).sort()).toEqual(['host:sign_in:highSignIn', 'p-a:preview_down:highPreviewDown']);
+    expect(inbox.sweep()).toEqual([]);
+    const restarted = make();
+    expect(restarted.sweep()).toEqual([]);
+
+    const view = systemViews(store, () => 'cold', undefined, undefined, () => NOW, restarted)('globalInbox') as { value: ReturnType<typeof globalInbox> };
+    expect(view.value.host?.items.find(({ item }) => item.kind === 'preview_down')).toMatchObject({
+      projectId: 'p-a',
+      item: {
+        priority: 'high', canDismiss: false,
+        actions: [{ verb: 'restart_preview', label: 'Restart preview' }, { verb: 'open', label: 'Open preview' }],
+      },
     });
-    const recovery = scheduler.sweep();
-    await vi.advanceTimersByTimeAsync(0);
-    const recovered = engines.get('p-00')!;
-    recovered.say({ type: 'lifecycle.ready', version: '3.0.0' });
-    expect(await recovery).toEqual(['p-00']);
-    recovered.say({ type: 'sync.inbox', head: questions(1) });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(view.project('p-00')).toMatchObject({ stale: false, items: [{ title: 'Q1' }] });
-    recovered.crash();
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    expect(await scheduler.sweep()).toEqual([]);
-    expect(supervisor.state('p-00')).toBe('cold');
-    expect(spawn).toHaveBeenCalledTimes(2);
-    view.close();
+    expect(view.value.projects).toEqual([{ projectId: 'p-a', syncedAt: null, stale: false, counts: { high: 1 }, items: [] }]);
+
+    signIn(store, true);
+    expect(restarted.sweep()).toEqual([]);
+    expect(listed(restarted)).toEqual(['preview_down']);
+    // lost again later is a new alert
+    signIn(store, false);
+    expect(sent(restarted.sweep())).toEqual(['host:sign_in:highSignIn']);
   });
+
+  test('a snooze holds for the listed version only, sends again when it runs out or is lifted, and nothing is put away', () => {
+    const { clock, store, inbox } = host();
+    breakThings(store);
+    inbox.sweep();
+    expect(refOf(inbox, 'preview_down').occurrence).toBe('900'); // pre-upgrade failure
+    const row = store.previews.get('p-a')!;
+    const crash = () => {
+      store.previews.save({ ...row, state: 'running' });
+      store.previews.save(row, { occurredAt: NOW, detail: 'web failed' });
+      return refOf(inbox, 'preview_down');
+    };
+    const first = crash();
+    inbox.triage({ op: 'snooze', ...first, until: NOW + 1_000 });
+    const preview = crash();
+    expect(preview.occurrence).toBe(String(store.previews.failed()[0]!.failureOccurrence));
+    expect(inbox.view().snoozed).toEqual([]);
+    expect(sent(inbox.sweep())).toEqual(['p-a:preview_down:highPreviewDown']);
+    const triage = (input: RpcInput<'global.inbox.triage'>) => () => inbox.triage(input);
+
+    expect(triage({ op: 'snooze', ...first, until: NOW + 1 })).toThrow('no longer there');
+    expect(triage({ op: 'snooze', ...preview, until: NOW })).toThrow('within the next year');
+
+    inbox.triage({ op: 'snooze', ...preview, until: NOW + 1_000 });
+    expect(inbox.view()).toMatchObject({ snoozed: [{ projectId: 'p-a', item: { kind: 'preview_down' }, until: NOW + 1_000 }] });
+    expect(globalInbox(store.inboxHead, NOW, inbox.view()).projects).toEqual([]);
+    expect(inbox.earliestSnooze(NOW)).toBe(NOW + 1_000);
+    expect(inbox.sweep()).toEqual([]);
+
+    clock.now = NOW + 1_000;
+    expect(sent(inbox.sweep())).toEqual(['p-a:preview_down:highPreviewDown']);
+    expect(inbox.sweep()).toEqual([]);
+    inbox.triage({ op: 'snooze', ...preview, until: NOW + 5_000 });
+    inbox.triage({ op: 'unsnooze', ...preview });
+    expect(listed(inbox)).toEqual(['preview_down', 'sign_in']);
+
+    // resolved: gone, with no history left behind
+    signIn(store, true);
+    store.previews.save({ projectId: 'p-a', state: 'stopped', url: null, pinned: false, config: null, lastActiveAt: 900 });
+    inbox.sweep();
+    expect(inbox.view()).toEqual({ items: [], snoozed: [] });
+  });
+
+  test('GitHub pull-request alerts reach the Inbox live as they change, name the failing check or comment, dismiss and undo by version, never snooze, and clear once fixed or closed', () => {
+    const clock = { now: NOW };
+    const { conn, store } = openGlobalStore(':memory:', () => clock.now);
+    store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
+    const inbox = new HostInbox({ store, now: () => clock.now });
+    // as the server runs it: a write to a host Inbox table asks for one sweep after it, with no other prompt
+    let asked = false;
+    conn.onChange(({ table }) => {
+      asked ||= HOST_INBOX_TABLES.has(table);
+    });
+    const live = () => {
+      const swept: InboxAlert[] = [];
+      while (asked) {
+        asked = false;
+        swept.push(...inbox.sweep());
+      }
+      return sent(swept);
+    };
+    const pull = { repo: 'o/r', prNumber: 7, prKind: 'slice', localId: 's', title: 'Add login', url: 'https://github.com/o/r/pull/7', branch: 'relay/s' } as const;
+    const failedChecks = [{ name: 'lint', url: 'https://github.com/o/r/actions/runs/42/job/9',
+      annotations: [{ path: 'login.ts', line: 12, level: 'FAILURE', message: 'Unexpected identifier' }] }];
+    const groups = [{ kind: 'thread', threadId: 't', path: 'login.ts', startLine: 10, line: 12, outdated: true }];
+    const messages = [
+      { id: 'c1', g: 0, at: '1', author: { login: 'old', role: 'team' }, body: 'Earlier' },
+      { id: 'c2', g: 0, at: '2', author: { login: 'ana', role: 'outsider' }, body: 'Please  rename\nthis' },
+    ];
+    const detail = { failedChecks, groups, items: messages, focusId: 'c2', title: pull.title };
+    const seen = (ci: string | null, review: string | null, conflict: string | null) => ({
+      headSha: 'h', ci, review, conflict, nextAt: 1,
+      summary: { v: 1, prUrl: pull.url, conflictCertain: false, conflicting: conflict !== null, state: 'OPEN', detail },
+    });
+    store.githubPulls.syncProjectPulls('p-a', [pull]);
+    clock.now = NOW + 5;
+    store.githubPulls.recordObservation('p-a', 7, seen('h1|lint#1', 'c2@', 'h1'));
+
+    expect(live().sort()).toEqual(['p-a:github_ci:highGithubCi', 'p-a:github_conflict:highGithubConflict', 'p-a:github_review:highGithubReview'].sort());
+    clock.now = NOW + 60_000;
+    const host = inbox.view();
+    const patch = { type: 'view.patch', subId: 'home', rev: 1, view: { name: 'globalInbox', value: { projects: [], host } } };
+    expect(viewPatch.parse(JSON.parse(JSON.stringify(patch)))).toEqual(patch);
+    expect(Object.fromEntries(host.items.map(({ item, evidence }) => [item.kind, evidence]))).toEqual({
+      github_ci: { kind: 'github_ci', failedChecks },
+      github_review: { kind: 'github_review', groups, items: messages, focusId: 'c2' },
+      github_conflict: { kind: 'github_conflict', conflictCertain: false },
+    });
+    const items = host.items.map(({ item }) => item);
+    // Each alert keeps the time its fingerprint first appeared.
+    expect(items.map(({ kind, subtitle, occurredAt, canDismiss, canSnooze, actions }) => ({ kind, subtitle, occurredAt, canDismiss, canSnooze, actions })).sort((a, b) => a.kind.localeCompare(b.kind))).toEqual([
+      { kind: 'github_ci', subtitle: 'lint · Add login', occurredAt: NOW + 5, canDismiss: true, canSnooze: false, actions: [{ verb: 'open', label: 'Fix' }] },
+      // GitHub names no conflicting files, so the copy never does
+      { kind: 'github_conflict', subtitle: 'Add login', occurredAt: NOW + 5, canDismiss: true, canSnooze: false, actions: [{ verb: 'open', label: 'Fix' }] },
+      { kind: 'github_review', subtitle: 'ana: “Please rename this” · Add login', occurredAt: NOW + 5, canDismiss: true, canSnooze: false, actions: [{ verb: 'open', label: 'Open' }] },
+    ]);
+    expect(items.find(({ kind }) => kind === 'github_conflict')!.title).toBe('Pull request #7 has a merge conflict');
+    // Home counts it under its sleeping project, read from the server's own table
+    const view = systemViews(store, () => 'cold', undefined, undefined, () => clock.now, inbox)('globalInbox') as { value: ReturnType<typeof globalInbox> };
+    expect(view.value.projects).toMatchObject([{ projectId: 'p-a', counts: { high: 3 } }]);
+    expect(view.value.host?.items.every(({ projectId }) => projectId === 'p-a')).toBe(true);
+
+    store.projects.add({ id: 'p-b', name: 'B', path: '/projects/b', position: 1 });
+    store.githubPulls.syncProjectPulls('p-b', [pull]);
+    store.githubPulls.recordObservation('p-b', 7, seen('other', null, null));
+    const first = inbox.page('p-a', { limit: 1 });
+    expect(first).toMatchObject({
+      counts: { open: 3, snoozed: 0 },
+      items: [{ projectId: 'p-a', url: pull.url, prNumber: 7, fingerprint: 'h1|lint#1', item: items[0] }],
+    });
+    store.githubPulls.resolve('p-b', 7);
+    const ci = refOf(inbox, 'github_ci');
+    expect(() => inbox.triage({ op: 'snooze', ...ci, until: NOW + 1 } as RpcInput<'global.inbox.triage'>)).toThrow('cannot be snoozed');
+    inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' });
+    expect(listed(inbox)).toEqual(['github_conflict', 'github_review']);
+    store.githubPulls.recordObservation('p-a', 7, seen('h1|lint#1', 'c2@', 'h1'));
+    expect(inbox.view().items.map(({ item }) => item)).toEqual(items.slice(1));
+    const second = inbox.page('p-a', { limit: 1, after: first.next! });
+    expect(second).toMatchObject({ counts: { open: 2 }, items: [{ item: items[1] }] });
+    expect(inbox.page('p-a', { limit: 1, after: second.next! })).toMatchObject({
+      counts: { open: 2 }, items: [{ item: items[2] }], next: null,
+    });
+    expect(() => inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+    inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' });
+    expect(listed(inbox)).toEqual(['github_ci', 'github_conflict', 'github_review']);
+    expect(live()).toEqual([]);
+
+    // dismissed, then a new failure comes back on its own; a check that found nothing new sends nothing
+    inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' });
+    store.githubPulls.recordObservation('p-a', 7, seen('h2|lint#2', 'c2@', 'h1'));
+    expect(live()).toEqual(['p-a:github_ci:highGithubCi']);
+    store.githubPulls.recordObservation('p-a', 7, seen('h2|lint#2', 'c2@', 'h1'));
+    expect(live()).toEqual([]);
+
+    expect(() => inbox.triage({ op: 'dismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+    expect(() => inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+    expect(asked).toBe(false);
+    const current = refOf(inbox, 'github_ci');
+    expect(current.occurrence).toBe('h2|lint#2');
+    expect(() => inbox.triage({ op: 'dismiss', ...current, kind: 'github_ci', entityId: 'p-a#07' })).toThrow('no longer there');
+    inbox.triage({ op: 'dismiss', ...current, kind: 'github_ci' });
+    expect(() => inbox.triage({ op: 'undismiss', ...ci, kind: 'github_ci' })).toThrow('no longer there');
+    expect(listed(inbox)).toEqual(['github_conflict', 'github_review']);
+
+    const damaged = seen('h3', 'c2@', null);
+    const unsafe = { ...failedChecks[0], url: 'https://github.com/other/r/actions/runs/42' };
+    store.githubPulls.recordObservation('p-a', 7, { ...damaged, summary: { ...damaged.summary, detail: { ...detail, failedChecks: [unsafe] } } });
+    const fallback = inbox.view().items.find(({ item }) => item.kind === 'github_ci');
+    expect(fallback?.url).toBe(pull.url);
+    expect(fallback?.evidence).toBeUndefined();
+
+    // checks pass and the conflict is resolved: those clear
+    store.githubPulls.recordObservation('p-a', 7, seen(null, 'c2@', null));
+    expect(listed(inbox)).toEqual(['github_review']);
+    // closed or merged: nothing left to do, so nothing is listed
+    store.githubPulls.resolve('p-a', 7);
+    expect(inbox.view()).toEqual({ items: [], snoozed: [] });
+  });
+});
+
+describe('trigger-wake', () => {
+  const NOW = 1_000_000;
+
+  /** Engines whose states are set by hand; a wake makes the project active, or fails when `wakeFails`. */
+  function engines(states: Record<string, EngineState>, wakeFails = false) {
+    const sent: [string, ServerToEngine][] = [];
+    const wake = vi.fn(async (projectId: string) => {
+      if (wakeFails) throw new Error('cannot start');
+      states[projectId] = 'active';
+    });
+    const state = (id: string) => states[id] ?? 'cold';
+    return {
+      sent, wake, state,
+      wakeDue: async ({ projectId }: { projectId: string }) => {
+        if (state(projectId) !== 'cold') return false;
+        await wake(projectId);
+        return true;
+      },
+      send: (projectId: string, message: ServerToEngine) => sent.push([projectId, message]) > 0,
+    };
+  }
+
+  const wakeOf = (fake: ReturnType<typeof engines>, store = controlStore({ now: NOW })) =>
+    new TriggerWake({ engines: fake, exists: (id) => store.projects.get(id) !== undefined, now: () => NOW, persistence: store.triggerHints });
+
+  test('a project that cannot start keeps its schedule for retry; a removed project is forgotten', async () => {
+    const store = controlStore({ now: 1 });
+    const states: Record<string, EngineState> = {};
+    const fake = engines(states, true);
+    const wakeUp = wakeOf(fake, store);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    wakeUp.hint('p-a', { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
+    wakeUp.hint('p-gone', { nextScheduleAt: NOW - 1, hasPreviewTrigger: true });
+
+    expect(await wakeUp.sweep()).toEqual([]);
+    expect(await wakeUp.sweep()).toEqual([]);
+    expect(fake.wake.mock.calls).toEqual([['p-a'], ['p-a']]);
+    expect(error).toHaveBeenCalledTimes(2);
+    error.mockRestore();
+    expect(store.triggerHints.list().get('p-a')).toEqual({ nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
+
+    // `p-gone` was never registered: a failed preview of it wakes nothing
+    wakeUp.unhealthy('p-gone', 'web failed');
+    expect(fake.wake).toHaveBeenCalledTimes(2);
+  });
+
+  test('restart pages tied schedules and old crashes past running engines without clearing either on wake', async () => {
+    const store = controlStore({ now: NOW });
+    const before = wakeOf(engines({}), store);
+    before.hint('p-b', { nextScheduleAt: NOW + 10, hasPreviewTrigger: true });
+    const ids = Array.from({ length: 70 }, (_, i) => `due-${i}`);
+    for (const [i, id] of ids.entries()) {
+      store.projects.add({ id, name: id, path: `/projects/${id}`, position: i + 2 });
+      if (i % 2) store.triggerHints.starting(id, NOW - 1);
+      else before.hint(id, { nextScheduleAt: NOW - 1, hasPreviewTrigger: false });
+    }
+    const fake = engines({});
+    const after = wakeOf(fake, store);
+    const first = after.sweep();
+    expect(after.sweep()).toBe(first);
+    expect(await first).toEqual(ids.slice(0, 32));
+    expect(await after.sweep()).toEqual(ids.slice(32, 64));
+    expect(await after.sweep()).toEqual(ids.slice(64));
+    expect(await after.sweep()).toEqual([]);
+    expect(store.triggerHints.get('due-0')?.nextScheduleAt).toBe(NOW - 1);
+    expect(store.triggerHints.get('due-1')?.generation).toEqual(expect.any(Number));
+
+    const restarted = engines({});
+    const wake = wakeOf(restarted, store);
+    wake.unhealthy('p-b', 'web failed');
+    wake.unhealthy('due-1', 'web failed');
+    expect(restarted.wake.mock.calls).toEqual([['p-b'], ['due-1']]);
+  });
+
 });

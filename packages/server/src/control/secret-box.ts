@@ -36,7 +36,7 @@ async function readKey(path: string): Promise<Buffer> {
 }
 
 /** What a screen shows of a secret: its last 4 characters, only when it is long enough that they give little away. */
-export const maskSecretHint = (secret: string): string => (secret.length >= 8 ? `••••${secret.slice(-4)}` : '••••');
+const maskSecretHint = (secret: string): string => (secret.length >= 8 ? `••••${secret.slice(-4)}` : '••••');
 
 /** A secret as stored: `[12-byte IV][16-byte GCM tag][ciphertext]`, the key version it was sealed under and its hint. */
 interface Sealed {
