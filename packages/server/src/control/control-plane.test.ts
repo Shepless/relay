@@ -593,6 +593,7 @@ test('backups are listed, taken and restored with the engine kept stopped during
 });
 
 test('server status answers without the sidecar, and each maintenance action reaches its own operation', async () => {
+  expect(await host('localhost:5000').rpc['global.server.status']({})).toMatchObject({ localRegistry: 'localhost:5000' });
   const h = host();
   expect(await h.rpc['global.server.status']({})).toEqual({
     version: '3.0.0', uptimeMs: 42, diskFreeBytes: 7, updateAvailable: null,
@@ -1009,11 +1010,6 @@ test('host standards ignore legacy prose and reject stale edits without losing t
   expect(readFileSync(legacy, 'utf8')).toBe('Old rules');
 });
 
-test('server status names the configured local registry, and leaves it out when none is set', async () => {
-  expect(await host('localhost:5000').rpc['global.server.status']({})).toMatchObject({ localRegistry: 'localhost:5000' });
-  expect(await host().rpc['global.server.status']({})).not.toHaveProperty('localRegistry');
-});
-
 test("an engine's global.server.status shows only its own project's governor line; the owner's sees every project", async () => {
   const h = host();
   const routes = { handlers: { ...h.rpc } as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, githubPulls: noPulls, githubWebhooks: noWebhooks, tokenUsage: noUsage };
@@ -1066,6 +1062,10 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   };
   const slugsIn = (patch: ViewPatch | undefined) =>
     patch?.view.name === 'workflows' ? patch.view.value.workflows.map(({ workflow }) => workflow.slug).sort() : null;
+  // an unchanged view is not re-sent
+  mux.changed('workflows');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(got).toHaveLength(1);
   const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
   const custom = { slug: 'fast_check', title: 'Fast check', kind: feature.kind, usesWorktree: feature.usesWorktree, onFailure: feature.onFailure, steps: feature.steps };
 
@@ -1117,34 +1117,6 @@ test('startup archives old rules once, seeds missing workflows and protects the 
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-});
-
-test('a workflows change patches its followers, while an unchanged workflows view is not re-sent', async () => {
-  const { store, conn } = openGlobalStore(':memory:', () => 1_000);
-  store.workflows.seedDefaults();
-  const engines = fakeEngines([]);
-  const rpc = globalHandlers({ store, engines, subscriptions: new SubscriptionService(store, engines, fakeTools()) });
-  const mux = new Multiplexer({
-    global: rpc, readView: systemViews(store, () => 'active'), project: { rpcs: {}, views: {}, streams: {} },
-    engines: { hold: async () => () => undefined, send: () => true },
-  });
-  conn.onChange(({ table }) => {
-    const view = viewOfTable(table);
-    if (view) mux.changed(view);
-  });
-  const got: ViewPatch[] = [];
-  const socket = mux.connect({ isLocal: true, send: (text) => void got.push(viewPatch.parse(JSON.parse(text))), close: () => undefined });
-  socket.message(JSON.stringify({ type: 'view.sub', subId: 'workflows', view: { name: 'workflows' } }));
-  const revs = () => got.map((patch) => patch.rev);
-  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
-
-  mux.changed('workflows');
-  await settle();
-  expect(revs()).toEqual([0]);
-  const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
-  await rpc['global.workflows.change']({ op: 'save', workflow: { ...feature, title: 'A feature' } });
-  await settle();
-  expect(revs()).toEqual([0, 1]);
 });
 
 test("an engine's host.release.job reaches the updater for its own project only, field by field, and says plainly when no updater is configured", async () => {

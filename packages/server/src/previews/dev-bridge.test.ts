@@ -456,7 +456,7 @@ const NONCE = 'a1b2c3d4e5f60718a1b2c3d4e5f60718';
 const SHOT = 'data:image/png;base64,iVBORw0KGgo=';
 const captured = (over: Partial<Capture> = {}): Capture => ({ screenshotDataUrl: SHOT, consoleErrors: [], networkErrors: [], ...over });
 
-test('an annotation sent with a capture nonce gains the Preview Browser tab’s screenshot and errors, merged without repeats and never over a screenshot the page sent', async () => {
+test('an annotation sent with a capture nonce gains the Preview Browser tab’s screenshot and errors, merged without repeats and never over a screenshot the page sent; with no nonce or no such tab it goes as sent', async () => {
   const capture = vi.spyOn(previewBrowser, 'captureForAnnotation').mockResolvedValue(captured({ consoleErrors: ['error: boom', '[iframe] console: x'], networkErrors: ['GET /api/x -> 500', '[iframe] GET /f -> 404'] }));
   const sent = { headers: { 'x-relay-capture-nonce': NONCE } };
   expect(await post(ANNOTATE, ANNOTATION, sent)).toMatchObject({ status: 200 });
@@ -467,13 +467,12 @@ test('an annotation sent with a capture nonce gains the Preview Browser tab’s 
   const theirs = 'data:image/jpeg;base64,/9j/';
   await post(ANNOTATE, { ...ANNOTATION, screenshotDataUrl: theirs }, sent);
   expect(annotate.mock.calls[1]?.[1]).toMatchObject({ screenshotDataUrl: theirs });
-});
 
-test('an annotation reaches Lead as sent when no nonce came with it, or the browser knows no such tab', async () => {
-  const capture = vi.spyOn(previewBrowser, 'captureForAnnotation').mockResolvedValueOnce(null);
+  capture.mockClear().mockResolvedValueOnce(null);
+  annotate.mockClear();
   await post(ANNOTATE, ANNOTATION);
   expect(capture).not.toHaveBeenCalled();
-  await post(ANNOTATE, ANNOTATION, { headers: { 'x-relay-capture-nonce': NONCE } });
+  await post(ANNOTATE, ANNOTATION, sent);
   expect(capture).toHaveBeenCalledTimes(1);
   expect(annotate.mock.calls.map(([, input]) => input)).toEqual([ANNOTATION, ANNOTATION]);
 });

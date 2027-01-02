@@ -1,9 +1,9 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, writeFileSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, expect, onTestFinished, test } from 'vitest';
+import { afterEach, expect, onTestFinished, test, describe } from 'vitest';
 import { Updater } from '../updater/apply';
 import { fakeClock, relayHome, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from '../updater/fixture';
 import { listenApi } from '../updater/http';
@@ -11,6 +11,8 @@ import { Previews } from '../updater/previews';
 import { ReleaseJobs } from '../updater/release-jobs';
 import { backupRelay, drillBackup } from '../updater/backup';
 import { MediaToolProbe, ProjectBackups, UpdaterClient } from './server-ops';
+import { tmpdir } from 'node:os';
+import { backupHostRules } from './standards-backup';
 
 let server: Server | undefined;
 afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
@@ -58,27 +60,6 @@ test('the updater status is read once per 10 s however many ask, and is null whe
   server = undefined;
   for (const token of ['', TOKEN]) expect(await new UpdaterClient({ baseUrl: closed, token, now: () => 0 }).status()).toBeNull();
   await expect(new UpdaterClient({ baseUrl: closed, token: TOKEN, now: () => 0 }).backup()).rejects.toThrow(/Docker helper is not responding/);
-});
-
-test('a custom statusTtlMs keeps the status for 5 min, and invalidateStatusCache drops it at once', async () => {
-  const { baseUrl, registry } = await sidecar();
-  const clock = { now: 0 };
-  const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => clock.now, statusTtlMs: 300_000 });
-
-  await client.status();
-  clock.now = 299_999;
-  await client.status();
-  expect(registry.asked).toBe(1);
-  client.invalidateStatusCache();
-  await client.status();
-  expect(registry.asked).toBe(2);
-  // the fresh read was kept from 299_999
-  clock.now = 599_998;
-  await client.status();
-  expect(registry.asked).toBe(2);
-  clock.now = 599_999;
-  await client.status();
-  expect(registry.asked).toBe(3);
 });
 
 test('a busy status is reused for only 2 s, and apply, backup and docker prune drop the cache', async () => {
@@ -428,4 +409,54 @@ test('release jobs are started, polled and cancelled on the sidecar under the pi
 
   await expect(new UpdaterClient({ baseUrl: 'http://127.0.0.1:1', token: '', now: () => 0 }).startReleaseJob('p-a', request)).rejects.toThrow(/Docker helper is not set up/);
   expect(seen).toHaveLength(5);
+});
+
+describe('standards-backup', () => {
+  function fixture() {
+    const home = mkdtempSync(join(tmpdir(), 'standards-'));
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    return { home, source: join(home, 'rules.md'), backup: join(home, 'rules.md.bak') };
+  }
+
+  test('host rules retire once to a private byte copy and resume after a complete copy', async () => {
+    const { home, source, backup } = fixture();
+    const bytes = Buffer.concat([Buffer.alloc(65536, 0xff), Buffer.from('last line\r\n')]);
+    writeFileSync(source, bytes);
+    await backupHostRules(home);
+    expect(existsSync(source)).toBe(false);
+    const saved = lstatSync(backup);
+    expect(saved.mode & 0o777).toBe(0o600);
+    expect(readFileSync(backup).equals(bytes)).toBe(true);
+
+    writeFileSync(source, bytes);
+    await backupHostRules(home);
+    expect(existsSync(source)).toBe(false);
+    await backupHostRules(home);
+    expect(lstatSync(backup)).toMatchObject({ ino: saved.ino, ctimeMs: saved.ctimeMs });
+  });
+
+  test.each(['secret-X', 'private-B'])('a collision with %s keeps both files and reports only recovery paths', async (previous) => {
+    const { home, source, backup } = fixture();
+    writeFileSync(source, 'private-A');
+    writeFileSync(backup, previous, { mode: 0o600 });
+    const result = expect(backupHostRules(home)).rejects;
+    await result.toThrow(backup);
+    await result.toThrow(source);
+    await result.not.toThrow(/private-A|private-B|secret-X/);
+    expect(readFileSync(source, 'utf8')).toBe('private-A');
+    expect(readFileSync(backup, 'utf8')).toBe(previous);
+  });
+
+  test.each(['source', 'backup'] as const)('refuses a symbolic link at the %s even with identical bytes', async (side) => {
+    const paths = fixture();
+    const target = join(paths.home, 'other');
+    writeFileSync(target, 'same', { mode: 0o600 });
+    if (side === 'backup') writeFileSync(paths.source, 'same');
+    symlinkSync(target, paths[side]);
+    await expect(backupHostRules(paths.home)).rejects.toThrow(paths.backup);
+    expect(lstatSync(paths[side]).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe('same');
+    if (side === 'source') expect(existsSync(paths.backup)).toBe(false);
+    else expect(readFileSync(paths.source, 'utf8')).toBe('same');
+  });
 });

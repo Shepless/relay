@@ -5,7 +5,7 @@ import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, onTestFinished, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi, afterEach, describe } from 'vitest';
 import { controlStore } from '../control/fixture';
 import type { RunCommand } from '../updater/commands';
 import { scriptedDocker } from '../updater/fixture';
@@ -277,7 +277,7 @@ const mount = `/preview/p-a/w/${sessionId}`;
 
 test('refresh, stop and idle cleanup release only the workspace child and loopback listener', async () => {
   const { manager, worktrees, clock, store, close } = await previewHost();
-  const root = mkdtempSync(join(tmpdir(), 'relay-slots-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-slots-')));
   onTestFinished(async () => {
     await manager.closeAll();
     await close();
@@ -477,4 +477,75 @@ test('Compose keeps the fixed main port and publishes the same container port in
   const work = await backend.start(workspaceKey, { composeFile });
   expect(await (await fetch(work.upstream!)).text()).toBe('workspace');
   expect(await (await fetch(main.upstream!)).text()).toBe('main');
+});
+
+describe('exec', () => {
+  let host: Awaited<ReturnType<typeof previewHost>>;
+  afterEach(() => host.close());
+
+  const exec = (service: string, callId: number) =>
+    host.manager.answer('p-a', { type: 'preview.command', callId, command: { tool: 'exec', input: { service, command: 'ls' } } });
+
+  test("preview exec runs only in the calling project's own preview container, through the authenticated sidecar", async () => {
+    host = await previewHost();
+    const { manager, sidecar } = host;
+    sidecar.containers.set('p-a', [
+      { id: 'aaaaaaaaaaaa', service: 'web', project: 'p-a', preview: true, state: 'running' },
+      { id: 'bbbbbbbbbbbb', service: 'db', project: 'p-b', preview: true, state: 'running' },
+      { id: 'cccccccccccc', service: 'relay', project: 'p-a', preview: false, state: 'running' },
+    ]);
+    await manager.control('p-a', { action: 'start' });
+
+    expect(await exec('web', 1)).toEqual({
+      type: 'preview.answer',
+      callId: 1,
+      answer: { tool: 'exec', output: { exitCode: 0, output: 'ran ls in aaaaaaaaaaaa' } },
+    });
+    expect(await exec('db', 2)).toMatchObject({ type: 'preview.error', callId: 2, error: { code: 'invalid' } });
+    expect(await exec('relay', 3)).toMatchObject({ type: 'preview.error', callId: 3, error: { code: 'invalid' } });
+
+    const execs = sidecar.calls.filter((call) => call.path.endsWith('/exec'));
+    expect(execs).toEqual([{ method: 'POST', path: '/previews/p-a/exec', token: TOKEN, body: { containerId: 'aaaaaaaaaaaa', command: 'ls' } }]);
+    // the other project's and the non-preview containers are not shown as this preview's services either
+    expect((await manager.status('p-a')).services).toEqual([{ name: 'web', state: 'running' }]);
+  });
+});
+
+describe('idle', () => {
+  let host: Awaited<ReturnType<typeof previewHost>>;
+  afterEach(() => host.close());
+
+  test('an unvisited preview stops after the idle window, a visited or pinned one keeps running', async () => {
+    host = await previewHost();
+    const { manager, store, clock, url } = host;
+    await manager.control('p-a', { action: 'start' });
+    await manager.control('p-b', { action: 'start' });
+    await manager.control('p-b', { action: 'pin', pinned: true });
+
+    clock.now += IDLE_MS - 1;
+    expect(await manager.stopIdle()).toEqual([]);
+    await visit(url, '/', 'preview-p-a.example.test');
+
+    clock.now += IDLE_MS - 1;
+    expect(await manager.stopIdle()).toEqual([]);
+
+    clock.now += 2;
+    expect(await manager.stopIdle()).toEqual(['p-a']);
+    expect(store.previews.get('p-a')).toMatchObject({ state: 'stopped', url: null });
+    expect(store.previews.get('p-b')).toMatchObject({ state: 'running', pinned: true });
+    expect(await manager.status('p-b')).toMatchObject({ state: 'running', pinned: true });
+  });
+
+  test('overlapping idle sweeps stop each preview once, and one restarted after its idle window is not swept', async () => {
+    host = await previewHost();
+    const { manager, store, clock, sidecar } = host;
+    await manager.control('p-a', { action: 'start' });
+    await manager.control('p-b', { action: 'start' });
+
+    clock.now += IDLE_MS + 1;
+    await manager.control('p-b', { action: 'restart' });
+    expect(await Promise.all([manager.stopIdle(), manager.stopIdle()])).toEqual([['p-a'], ['p-a']]);
+    expect(sidecar.calls.filter(({ path }) => path === '/previews/p-a/stop')).toHaveLength(1);
+    expect(store.previews.get('p-b')).toMatchObject({ state: 'running' });
+  });
 });

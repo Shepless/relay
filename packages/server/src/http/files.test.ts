@@ -1,9 +1,20 @@
-import { rmSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync, existsSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, afterEach, vi, describe } from 'vitest';
 import { fileRoute } from './files';
 import { scratch, serve } from './fixture';
 import { uploadRoutes } from './uploads';
+import { tmpdir } from 'node:os';
+import type { RunCommand } from '../updater/commands';
+import { extractMediaSidecar } from './media';
+import { WORKER_FILE_HEADERS, type JobId, type WorkerId } from '@relay-v3/contract';
+import { openGlobalStore } from '@relay-v3/storage';
+import { createHash } from 'node:crypto';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { guardedHandler } from '../index';
+import { router } from './router';
+import { createWorkerFiles, WORKER_FILE_PATH } from './worker-files';
 
 /** A project folder with source, version control, dependencies and a build cache, and a secret beside it. */
 function project(): { root: string; outside: string } {
@@ -157,4 +168,201 @@ test('saved reports and designs are served from the project\'s records folder, d
   expect((await fetch(`${base}/api/file/p-a@uploads/reports/new.md`)).status).toBe(404); // a folder the route was not given
   expect((await fetch(`${base}/api/file/p-a@records@uploads/reports/new.md`)).status).toBe(404);
   expect((await fetch(`${base}/api/file/p-b@records/reports/new.md`)).status).toBe(404);
+});
+
+describe('media', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A file named `name` in a fresh folder. */
+  function upload(name: string): string {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-media-'));
+    dirs.push(dir);
+    const path = join(dir, name);
+    writeFileSync(path, 'media');
+    return path;
+  }
+
+  /** `ffprobe -v error -show_entries format=duration:stream=codec_type,width,height -of json` on a 4 s 320x240 clip with sound (ffprobe 7.0). */
+  const PROBED = `{
+    "programs": [
+
+    ],
+    "stream_groups": [
+
+    ],
+    "streams": [
+        {
+            "codec_type": "video",
+            "width": 320,
+            "height": 240
+        },
+        {
+            "codec_type": "audio"
+        }
+    ],
+    "format": {
+        "duration": "4.000000"
+    }
+}
+`;
+
+  /** What `execFile` gives `commandRunner` for a command that is not on PATH. */
+  const notInstalled = (cmd: string) => ({ code: 1, output: `spawn ${cmd} ENOENT` });
+
+  /** Runs the installed commands as scripted (writing what each writes), every other as not installed; records each call. */
+  function tools(installed: Record<string, (args: readonly string[]) => string>) {
+    const calls: { cmd: string; args: readonly string[] }[] = [];
+    const run: RunCommand = async (cmd, args) => {
+      calls.push({ cmd, args });
+      const script = installed[cmd];
+      return script ? { code: 0, output: script(args) } : notInstalled(cmd);
+    };
+    return { run, calls };
+  }
+
+  const summaryOf = (path: string): unknown => JSON.parse(readFileSync(`${path}.relay-media/summary.json`, 'utf8'));
+
+  test('a video gets its duration, size and five evenly spaced keyframes; without ffmpeg it says so, and other files are left alone', async () => {
+    const clip = upload('clip.mp4');
+    const { run, calls } = tools({
+      ffprobe: () => PROBED,
+      ffmpeg: (args) => (writeFileSync(args.at(-1) ?? '', 'jpeg'), ''),
+    });
+    await extractMediaSidecar(clip, run);
+    expect(summaryOf(clip)).toEqual({
+      kind: 'video', durationSeconds: 4, width: 320, height: 240, transcript: null, unavailable: [],
+      frames: ['frame-01.jpg', 'frame-02.jpg', 'frame-03.jpg', 'frame-04.jpg', 'frame-05.jpg'],
+    });
+    expect(calls.filter((c) => c.cmd === 'ffmpeg').map((c) => c.args[c.args.indexOf('-ss') + 1])).toEqual(['0.400', '1.200', '2.000', '2.800', '3.600']);
+
+    const bare = upload('Screen Recording.MOV');
+    await extractMediaSidecar(bare, tools({}).run);
+    expect(summaryOf(bare)).toEqual({
+      kind: 'video', durationSeconds: null, width: null, height: null, frames: [], transcript: null,
+      unavailable: ['ffprobe is not installed', 'ffmpeg is not installed'],
+    });
+
+    const notes = upload('notes.txt');
+    const untouched = tools({});
+    await extractMediaSidecar(notes, untouched.run);
+    expect(untouched.calls).toEqual([]);
+    expect(existsSync(`${notes}.relay-media`)).toBe(false);
+  });
+
+  test('an audio file gets its duration, and a transcript only from a local whisper that is installed', async () => {
+    const memo = upload('memo.m4a');
+    const { run, calls } = tools({
+      ffprobe: () => '{\n    "programs": [\n\n    ],\n    "stream_groups": [\n\n    ],\n    "streams": [\n        {\n            "codec_type": "audio"\n        }\n    ],\n    "format": {\n        "duration": "12.512000"\n    }\n}\n',
+      'whisper-cli': (args) => (writeFileSync(`${args[args.indexOf('-of') + 1]}.txt`, ' Ship the release on Friday.\n'), ''),
+    });
+    await extractMediaSidecar(memo, run);
+    expect(summaryOf(memo)).toEqual({
+      kind: 'audio', durationSeconds: 12.512, width: null, height: null, frames: [], transcript: 'Ship the release on Friday.', unavailable: [],
+    });
+    expect(calls.map((c) => c.cmd)).toEqual(['ffprobe', 'whisper', 'whisper-cli']);
+
+    const call = upload('call.wav');
+    await extractMediaSidecar(call, tools({}).run);
+    expect(summaryOf(call)).toMatchObject({
+      transcript: null, unavailable: ['ffprobe is not installed', 'no local transcriber is installed (whisper, whisper-cli)'],
+    });
+  });
+});
+
+describe('worker-files', () => {
+  const worker = '11111111-1111-4111-8111-111111111111' as WorkerId;
+  const other = '22222222-2222-4222-8222-222222222222' as WorkerId;
+  const job = '33333333-3333-4333-8333-333333333333' as JobId;
+  const sha = (body: string): string => createHash('sha256').update(body).digest('hex');
+
+  const cleanups: (() => void)[] = [];
+  afterEach(() => {
+    for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  });
+
+  /** The routes behind the real front door, with a user sign-in that lets nobody in. */
+  async function host() {
+    const { conn, store } = openGlobalStore(':memory:');
+    for (const id of [worker, other]) store.workers.create({ id, name: id, credential: `secret-${id}` });
+    const files = createWorkerFiles({ workers: store.workers, limits: { file: 16, job: 24 } });
+    conn.onChange(({ table, entityId }) => table === 'workers' && files.recheck(String(entityId)));
+    const routes = router(files.routes, (_req, res) => void res.writeHead(404).end());
+    const handle = guardedHandler({
+      db: conn.db,
+      auth: { authenticate: async () => null },
+      version: '3.0.0',
+      serve: routes,
+      publicAssets: { serve: routes, isPreviewHost: () => false },
+    });
+    const server = createServer((req, res) => void handle(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => conn.db.close(), () => void server.close());
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const dir = join(scratch(), 'job');
+    files.open({ jobId: job, workerId: worker, dir });
+
+    const headers = (as: WorkerId = worker) => ({ authorization: `Bearer secret-${as}`, [WORKER_FILE_HEADERS.worker]: as });
+    const url = (name: string) => `${origin}/api/worker/jobs/${job}/files/${name}`;
+    const put = async (name: string, body: string, hash = sha(body)) =>
+      (await fetch(url(name), { method: 'PUT', headers: { ...headers(), [WORKER_FILE_HEADERS.sha256]: hash }, body })).status;
+    const get = (name: string, as?: WorkerId) => fetch(url(name), { headers: headers(as) });
+    return { files, store, dir, url, headers, put, get };
+  }
+  type Host = Awaited<ReturnType<typeof host>>;
+
+  test('a job’s worker streams files in and out, within the size limits and only when they match their hash', async () => {
+    const { dir, put, get } = await host();
+    expect(await put('out.bundle', 'bundle bytes')).toBe(204);
+    const got = await get('out.bundle');
+    expect([got.status, got.headers.get(WORKER_FILE_HEADERS.sha256), await got.text()]).toEqual([200, sha('bundle bytes'), 'bundle bytes']);
+
+    expect(await put('bad', 'bytes', sha('others'))).toBe(422);
+    expect(await put('big', 'x'.repeat(17))).toBe(413);
+    expect(await put('second', 'x'.repeat(13))).toBe(413); // 12 of the job's 24 are taken
+    expect(await put('out.bundle', 'bundle bytes')).toBe(204); // sent again, it takes its room once
+    expect(await put('second', 'x'.repeat(12))).toBe(204);
+    expect(readdirSync(dir).sort()).toEqual(['out.bundle', 'second']);
+  });
+
+  test('only the job’s worker gets in, and nothing reaches outside the job’s folder', async () => {
+    const { store, dir, url, headers, get } = await host();
+    writeFileSync(join(dir, 'a'), 'a');
+    writeFileSync(join(dir, '..', 'secret'), 'secret');
+    symlinkSync(join(dir, '..', 'secret'), join(dir, 'link'));
+
+    expect((await fetch(url('a'))).status).toBe(401);
+    expect((await get('a', other)).status).toBe(404);
+    expect((await get('link')).status).toBe(404);
+    // names outside the exact shape never skip user sign-in, however a URL parser would rewrite them
+    for (const name of ['..%2Fsecret', '%2e%2e/%2e%2e/a', '.hidden', 'sub/a']) expect((await get(name)).status, name).toBe(401);
+    expect(WORKER_FILE_PATH.test(`/api/worker/jobs/${job}/files/../../../uploads`)).toBe(false);
+    const proxied = await fetch(url('a'), { headers: { ...headers(), 'x-forwarded-proto': 'http' } });
+    expect(proxied.status).toBe(403);
+    store.workers.revoke(worker);
+    expect((await get('a')).status).toBe(401);
+  });
+
+  test.each([
+    ['ending a job', 404, ({ files }: Host) => files.end(job)],
+    ['revoking its worker', 401, ({ store }: Host) => void store.workers.revoke(worker)],
+  ])('%s cuts an upload under way, keeps nothing of it and refuses every later request', async (_name, refusal, stop) => {
+    const opened = await host();
+    const { dir, url, headers, get } = opened;
+    writeFileSync(join(dir, 'a'), 'a');
+    const upload = request(url('late'), { method: 'PUT', headers: { ...headers(), [WORKER_FILE_HEADERS.sha256]: sha('12345678'), 'content-length': 8 } });
+    const cut = new Promise<number | undefined>((resolve) => {
+      upload.on('response', (res) => resolve(res.statusCode));
+      upload.on('error', () => resolve(undefined));
+    });
+    upload.write('1234');
+    await vi.waitFor(() => expect(readdirSync(dir)).toHaveLength(2));
+    stop(opened);
+    expect([undefined, 410]).toContain(await cut);
+    await vi.waitFor(() => expect(readdirSync(dir)).toEqual(['a']));
+    expect(existsSync(join(dir, 'late'))).toBe(false);
+    expect((await get('a')).status).toBe(refusal);
+  });
 });

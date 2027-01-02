@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { layoutOf } from '../cli/runtime';
 import { relayHome, scratch } from '../updater/fixture';
 import { NativeSelfUpdater, type NativeSelfUpdaterDeps } from './native-updater';
+import { updateStatusWatch } from './update-status-watch';
 
 let dir = '';
 afterEach(() => {
@@ -123,4 +124,29 @@ test('dockerPrune says plainly when Docker is not usable', async () => {
   const ok = vi.fn(async () => ({ code: 0, output: '' }));
   await updater({ docker: ok }).native.dockerPrune();
   expect(ok.mock.calls[0]?.slice(0, 2)).toEqual(['docker', ['system', 'prune', '-f']]);
+});
+
+describe('update-status-watch', () => {
+  test('only the update connection choice, or the connection it names, drops the cached update status', () => {
+    let chosen: string | null = 'c1';
+    const refresh = vi.fn();
+    const watch = updateStatusWatch(() => chosen, refresh);
+
+    // an unrelated setting (a theme) and an unrelated connection leave the cache alone
+    watch({ table: 'settings', entityId: 1 });
+    watch({ table: 'integration_connections', entityId: 'c2' });
+    watch({ table: 'workflows', entityId: 'c1' });
+    expect(refresh).not.toHaveBeenCalled();
+
+    watch({ table: 'integration_connections', entityId: 'c1' });
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    chosen = 'c2';
+    watch({ table: 'settings', entityId: 1 });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    // the new choice is now the one that matters, the old one no longer does
+    watch({ table: 'integration_connections', entityId: 'c1' });
+    watch({ table: 'integration_connections', entityId: 'c2' });
+    expect(refresh).toHaveBeenCalledTimes(3);
+  });
 });

@@ -1,17 +1,18 @@
-import { ADAPTER_CAPABILITIES, DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch, viewPatch } from '@relay-v3/contract';
 import { openGlobalStore, snoozeTimer } from '@relay-v3/storage';
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
-import { expect, test, vi } from 'vitest';
+import { expect, test, vi, describe } from 'vitest';
 import { PreviewManager } from '../previews/manager';
 import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';
-import type { ProjectServices } from './project-served';
+import { type ProjectServices, pullSummaryProject, pullSummaryView } from './project-served';
 import { PolledViewService } from './server-view';
 import { acceptWebSocket } from './socket';
 import { systemViews } from './system-views';
 import { workflowServices } from './workflows-served';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 
@@ -633,4 +634,83 @@ test('workspace pins, status and log subscriptions stay separate from the main p
   expect(a.got.filter((item) => item['type'] === 'view.patch')).toMatchObject([{ subId: 'work', rev: 1, view: { value: { pinned: true } } }]);
   expect(answerOf(a.got, 2)).toMatchObject({ answer: { output: { pinned: true } } });
   expect(a.got.find((item) => item['subId'] === 'log')).toMatchObject({ stream: { chunk: { lines: ['workspace'] } } });
+});
+
+describe('project-served', () => {
+  test('host-pr-summary-view shares cold reads, skips unchanged polls and follows recovery until the last browser closes', async ({ onTestFinished }) => {
+    let now = 1000;
+    const { conn, store } = openGlobalStore(':memory:', () => now);
+    onTestFinished(() => conn.db.close());
+    const projectId = 'p';
+    store.projects.add({ id: projectId, name: 'P', path: '/p', position: 0 });
+    const pulls = store.githubPulls;
+    const pullSummary = vi.fn(pullSummaryView(conn, store));
+    const engines = { hold: vi.fn(), send: vi.fn() };
+    const mux = new Multiplexer({
+      global: {}, engines, readView: () => { throw new Error('Unexpected system view'); },
+      project: { views: { pullSummary }, rpcs: {}, streams: {} },
+    });
+    const stop = conn.onChange(({ table, entityId }) => {
+      const id = pullSummaryProject(table, entityId);
+      if (id !== undefined) mux.projectChanged('pullSummary', id);
+    });
+    onTestFinished(stop);
+    function follow() {
+      const patches: ViewPatch[] = [];
+      const socket = mux.connect({
+        isLocal: true, close: () => undefined,
+        send: text => { patches.push(viewPatch.parse(JSON.parse(text))); },
+      });
+      socket.message(JSON.stringify({ type: 'view.sub', subId: 'work', view: { name: 'pullSummary', projectId } }));
+      return { patches, close: socket.closed };
+    }
+    const a = follow();
+    const b = follow();
+    await nextTurn();
+    expect(pullSummary).toHaveBeenCalledTimes(1);
+    expect(a.patches[0]?.view.value).toEqual({ repo: null, partial: false, pulls: [] });
+
+    pulls.setProjectRepo(projectId, 'o/r');
+    await nextTurn();
+    expect(a.patches.at(-1)?.view.value).toEqual({ repo: 'o/r', partial: false, pulls: [] });
+    pulls.syncProjectPulls(projectId, [{
+      repo: 'o/r', prNumber: 7, prKind: 'milestone', localId: 'm', title: 'Change', branch: 'branch', url: 'https://github.com/o/r/pull/7',
+    }]);
+    await nextTurn();
+    expect(a.patches.at(-1)?.view.value).toMatchObject({ pulls: [{ prNumber: 7, state: null }] });
+
+    const observe = (state: string) => pulls.recordObservation(projectId, 7, {
+      headSha: 'abc', ci: 'failure', conflict: null, review: null, summary: { state, detail: 'private' }, nextAt: now,
+    });
+    observe('OPEN');
+    await nextTurn();
+    const open = a.patches.at(-1)?.view.value;
+    expect(open).toMatchObject({ pulls: [{ state: 'OPEN', stale: false, ciFailed: true }] });
+    now++;
+    observe('OPEN');
+    mux.projectChanged('pullSummary', projectId);
+    await nextTurn();
+    expect(a.patches).toHaveLength(4);
+
+    pulls.recordFailure(pulls.listDue(now, 1)[0]!, now);
+    await nextTurn();
+    expect(a.patches.at(-1)?.view.value).toMatchObject({ pulls: [{ state: 'OPEN', stale: true }] });
+    observe('OPEN');
+    await nextTurn();
+    expect(a.patches.at(-1)).toMatchObject({ rev: 5, view: { value: open } });
+    expect(b.patches).toEqual(a.patches);
+
+    a.close();
+    observe('MERGED');
+    await nextTurn();
+    expect(a.patches).toHaveLength(6);
+    expect(b.patches.at(-1)?.view.value).toMatchObject({ pulls: [{ state: 'MERGED' }] });
+    b.close();
+    pullSummary.mockClear();
+    pulls.setProjectRepo(projectId, null);
+    await nextTurn();
+    expect(pullSummary).not.toHaveBeenCalled();
+    expect(engines.hold).not.toHaveBeenCalled();
+    expect(engines.send).not.toHaveBeenCalled();
+  });
 });

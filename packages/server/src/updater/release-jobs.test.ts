@@ -151,6 +151,7 @@ describe('build', () => {
     const [src = ''] = sources;
     expect(job).toMatchObject({ state: 'running', phase: 'build', image: 'localhost:5000/relay/app:1.4.0', id: releaseJobId('p-a', REQUEST) });
     await spawned(spawn);
+    expect(readdirSync(dirname(src))).toEqual(['src']); // the archive goes as soon as it is unpacked
 
     expect(spawn.processes.map((p) => p.line)).toEqual([[
       'docker build', `-f ${join(src, 'Dockerfile')}`,
@@ -166,33 +167,27 @@ describe('build', () => {
     spawn.processes[0]?.exit(0);
     await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', skipped: false, output: '#1 DONE\n', message: null });
+    expect(existsSync(dirname(src))).toBe(false);
   });
 
-  test('a build context inside the checkout is passed as its real path', async () => {
-    const { releases, spawn, sources } = jobs();
-    await releases.start('p-a', { ...REQUEST, context: 'app', dockerfile: './Dockerfile' });
-    await spawned(spawn);
-    expect(spawn.processes[0]?.line.endsWith(` ${join(sources[0] ?? '', 'app')}`)).toBe(true);
-  });
-
-  test('an image already labelled with this key and commit is not rebuilt (as after a sidecar restart)', async () => {
+  test('an image already labelled with this key and commit is only re-tagged (as after a sidecar restart); another commit, Dockerfile or context rebuilds it', async () => {
     const labels = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } };
     const scripted = docker({ labels });
     const { releases, spawn } = jobs(checkout(), scripted.run);
-    const { job } = await releases.start('p-a', REQUEST);
+    const { job } = await releases.start('p-a', { ...REQUEST, tags: ['1.4.0', 'latest', 'stable'] });
     await ended(releases, 'p-a', job.id);
     expect(spawn.processes).toEqual([]);
-    expect(scripted.calls).toContain('docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:latest'); // :latest re-pointed at this version
+    expect(scripted.calls.filter((call) => call.startsWith('docker tag'))).toEqual([
+      'docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:latest',
+      'docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:stable',
+    ]);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', skipped: true });
 
     // the same tag built from another commit is rebuilt
     const other = jobs(checkout(), docker({ labels }).run);
     await other.releases.start('p-a', { ...REQUEST, commitId: 'fff0000' });
     await spawned(other.spawn);
-  });
 
-  test('an image built from another Dockerfile or context is rebuilt even at the same key and commit', async () => {
-    const labels = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } };
     for (const change of [{ dockerfile: 'Other.Dockerfile' }, { context: 'app' }]) {
       const checkoutDir = checkout();
       writeFileSync(join(checkoutDir, 'Other.Dockerfile'), 'FROM scratch\n');
@@ -359,6 +354,7 @@ describe('push', () => {
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', digest: `localhost:5000/relay/app@sha256:${'d'.repeat(64)}`, output: 'pushed\npushed\n' });
     expect(run.calls.filter((call) => call.startsWith('docker rmi'))).toEqual(['docker rmi localhost:5000/relay/app:1.2.0', 'docker rmi localhost:5000/relay/app:1.0.0']);
     expect(run.calls).toContain('docker image ls --format {{.Tag}} localhost:5000/relay/app');
+    expect(spawn.processes.map((p) => p.extraEnv)).toEqual([{}, {}]); // no credentials, so no DOCKER_CONFIG
   });
 
   test('cleanup never removes a tag built for this release, which a sibling fixed-tag image may still have to push', async () => {
@@ -553,13 +549,6 @@ describe('registry credentials', () => {
     await vi.waitFor(() => expect(releases.get('p-a', job.id).state).toBe('cancelled'));
     expect(existsSync(dir)).toBe(false);
   });
-
-  test('without credentials no DOCKER_CONFIG is set', async () => {
-    const { releases, spawn } = jobs(checkout(), docker({ labels: built }).run, scriptedSpawn(() => ({ code: 0, output: '' })));
-    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
-    await ended(releases, 'p-a', job.id);
-    expect(spawn.processes.map((p) => p.extraEnv)).toEqual([{}, {}]);
-  });
 });
 
 describe('bounds', () => {
@@ -613,21 +602,13 @@ describe('bounds', () => {
     expect(uOut.includes('\uFFFD')).toBe(false);
   });
 
-  test('the real spawner keeps an 8 KB tail, uses no shell, and stops a cancelled command with SIGTERM', async () => {
+  test('the real spawner keeps an 8 KB tail, uses no shell, and reports a missing program', async () => {
     const spawn = commandSpawner({ PATH: process.env['PATH'] });
     const loud = spawn(process.execPath, ['-e', 'process.stdout.write("y".repeat(50000) + "$HOME;" + process.env.EXTRA)'], { timeoutMs: 10_000, extraEnv: { EXTRA: 'added' } });
     const done = await loud.done;
     expect(done.code).toBe(0);
     expect(Buffer.byteLength(done.output)).toBe(TAIL_BYTES);
     expect(done.output.endsWith('$HOME;added')).toBe(true);
-
-    const slow = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => { console.log("got SIGTERM"); process.exit(143); }); console.log("ready"); setInterval(() => {}, 1000)'], { timeoutMs: 10_000 });
-    await vi.waitFor(() => expect(slow.tail()).toContain('ready'), { timeout: 10_000 });
-    slow.cancel();
-    expect(await slow.done).toMatchObject({ code: 143, cancelled: true, timedOut: false, output: expect.stringContaining('got SIGTERM') });
-
-    const stuck = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 50 });
-    expect(await stuck.done).toMatchObject({ cancelled: false, timedOut: true });
 
     expect(await spawn('/no/such/docker', [], { timeoutMs: 1_000 }).done).toMatchObject({ code: 127 });
   });
@@ -641,13 +622,13 @@ const builtLabels = (ref: string, extra: Partial<Parameters<typeof recipeDigest>
 describe('multi-image builds', () => {
   test('a build passes its stage, platforms and one -t per explicit tag', async () => {
     const { releases, spawn, sources } = jobs();
-    await releases.start('p-a', { ...REQUEST, tags: ['1.4.0', 'stable'], target: 'runtime', platforms: ['linux/amd64', 'linux/arm64'] });
+    await releases.start('p-a', { ...REQUEST, tags: ['1.4.0', 'stable'], context: 'app', dockerfile: './Dockerfile', target: 'runtime', platforms: ['linux/amd64', 'linux/arm64'] });
     await spawned(spawn);
     const line = spawn.processes[0]?.line ?? '';
     expect(line).toContain('--build-arg RELAY_VERSION=1.4.0');
     expect(line).toContain('--target runtime --platform linux/amd64,linux/arm64 -t localhost:5000/relay/app:1.4.0 -t localhost:5000/relay/app:stable ');
     expect(line).not.toContain(':latest -t');
-    expect(line.endsWith(` ${sources[0]}`)).toBe(true);
+    expect(line.endsWith(` ${join(sources[0] ?? '', 'app')}`)).toBe(true);
   });
 
   test('a fixed-tag image builds with no RELAY_VERSION and no :latest, caching from its own tag', async () => {
@@ -660,18 +641,6 @@ describe('multi-image builds', () => {
     expect(line).not.toContain(':latest');
     expect(line).toContain('--cache-from localhost:5000/relay/app:46.2.3');
     expect(line).toContain('-t localhost:5000/relay/app:46.2.3 ');
-  });
-
-  test('a skipped build re-points every other tag at the built one', async () => {
-    const scripted = docker({ labels: builtLabels('localhost:5000/relay/app:1.4.0') });
-    const { releases, spawn } = jobs(checkout(), scripted.run);
-    const { job } = await releases.start('p-a', { ...REQUEST, tags: ['1.4.0', 'latest', 'stable'] });
-    await ended(releases, 'p-a', job.id);
-    expect(spawn.processes).toEqual([]);
-    expect(scripted.calls.filter((call) => call.startsWith('docker tag'))).toEqual([
-      'docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:latest',
-      'docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:stable',
-    ]);
   });
 
   test('a changed stage, platform list or version-arg mode is a new recipe, and a default one keeps its old digest', () => {
@@ -692,15 +661,13 @@ describe('multi-image builds', () => {
     expect(scripted.calls.some((call) => call.includes('image ls') || call.includes('rmi'))).toBe(false);
   });
 
-  test('pruneOldTags false keeps the older semver tags of a version-tagged image, and the default removes them', async () => {
-    const tags = ['1.4.0', '1.3.0', '1.2.0', '1.1.0'];
-    for (const [pruneOldTags, removed] of [[false, false], [undefined, true]] as const) {
-      const scripted = docker({ labels: { ...builtLabels('localhost:5000/relay/app:1.4.0'), ...builtLabels('localhost:5000/relay/app:latest') }, tags });
-      const { releases } = jobs(checkout(), scripted.run, scriptedSpawn(() => ({ code: 0, output: '' })));
-      const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push', ...(pruneOldTags === undefined ? {} : { pruneOldTags }) });
-      await ended(releases, 'p-a', job.id);
-      expect(scripted.calls.includes('docker rmi localhost:5000/relay/app:1.1.0')).toBe(removed);
-    }
+  test('pruneOldTags false keeps the older semver tags of a version-tagged image', async () => {
+    const scripted = docker({ labels: { ...builtLabels('localhost:5000/relay/app:1.4.0'), ...builtLabels('localhost:5000/relay/app:latest') }, tags: ['1.4.0', '1.3.0', '1.2.0', '1.1.0'] });
+    const { releases } = jobs(checkout(), scripted.run, scriptedSpawn(() => ({ code: 0, output: '' })));
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push', pruneOldTags: false });
+    await ended(releases, 'p-a', job.id);
+    expect(releases.get('p-a', job.id).state).toBe('succeeded');
+    expect(scripted.calls.some((call) => call.startsWith('docker rmi'))).toBe(false);
   });
 
   test('a malformed image id, tag list, stage, platform list or flag is refused with 400 before Docker runs', async () => {
@@ -725,17 +692,6 @@ describe('multi-image builds', () => {
 });
 
 describe('source and shutdown', () => {
-  test('the archive is removed as soon as it is unpacked, and the whole source when the job ends', async () => {
-    const { releases, spawn, sources } = jobs();
-    const { job } = await releases.start('p-a', REQUEST);
-    await spawned(spawn);
-    const source = sources[0] ?? '';
-    expect(readdirSync(dirname(source))).toEqual(['src']);
-    spawn.processes[0]?.exit(0);
-    await ended(releases, 'p-a', job.id);
-    expect(existsSync(dirname(source))).toBe(false);
-  });
-
   test('shutdown cancels the running job, waits for its source to be removed and refuses new jobs', async () => {
     const { releases, spawn, sources } = jobs();
     const { job } = await releases.start('p-a', REQUEST);

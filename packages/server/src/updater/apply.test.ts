@@ -1,11 +1,19 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, test } from 'vitest';
-import { Updater } from './apply';
+import { expect, test, afterEach, describe } from 'vitest';
+import { Updater, type UpdaterDeps } from './apply';
 import type { RunCommand } from './commands';
-import { updaterConfig } from './config';
-import { fakeClock, relayHome, scriptedDocker, testConfig } from './fixture';
+import { updaterConfig, COMPOSE_VARS } from './config';
+import { fakeClock, relayHome, scriptedDocker, testConfig, scriptedSpawn, TOKEN } from './fixture';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { listenApi } from './http';
+import { Previews } from './previews';
+import { ReleaseJobs } from './release-jobs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { soakHealthy } from './health';
 
 /** The pull, tag and Compose calls a job made, Compose ones without their `docker compose -f <file>` prefix. */
 const composeCalls = (calls: readonly string[]): string[] =>
@@ -213,4 +221,223 @@ test.each([
   const recreate = docker.calls.find((call) => call.startsWith('docker run '))!;
   expect([...recreate.matchAll(/-v (\S+):\S+:ro/g)].map((m) => m[1])).toEqual(mounted);
   expect(recreate).toContain('up -d --no-deps --pull never relay-docker');
+});
+
+describe('auth', () => {
+  let server: Server | undefined;
+  afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
+
+  const ROUTES = [
+    ['GET', '/status'],
+    ['POST', '/backup'],
+    ['POST', '/apply'],
+    ['POST', '/restart'],
+    ['POST', '/builds/p-a'],
+    ['GET', '/previews/p-a'],
+    ['POST', '/previews/p-a/start'],
+    ['POST', '/previews/p-a/stop'],
+    ['POST', '/previews/p-a/refresh'],
+    ['GET', '/previews/p-a/logs'],
+    ['POST', '/previews/p-a/exec'],
+    ['POST', '/releases/p-a/jobs'],
+    ['GET', '/releases/p-a/jobs/0123456789abcdef01234567'],
+    ['POST', '/releases/p-a/jobs/0123456789abcdef01234567/cancel'],
+  ] as const;
+
+  test('every relay-updater route refuses a missing or wrong X-Docker-Token or X-Updater-Token before it touches Docker or the disk', async () => {
+    const docker = scriptedDocker();
+    const config = testConfig(relayHome());
+    const updater = new Updater({ config, run: docker.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null, latestVersion: async () => null });
+    const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', worktreesRoot: () => '/relay/worktrees', host: '127.0.0.1' });
+    server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a', releases: new ReleaseJobs({ run: docker.run, spawn: scriptedSpawn().spawn, projectPath: () => '/work/p-a', worktreesRoot: () => '/work/worktrees' }) }, '127.0.0.1', 0);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    for (const [method, path] of ROUTES) {
+      for (const header of ['x-docker-token', 'x-updater-token']) {
+        for (const token of [undefined, '', 'updater-secreT', 'wrong']) {
+          const headers: Record<string, string> = token === undefined ? {} : { [header]: token };
+          const answer = await fetch(`${base}${path}`, { method, headers, ...(method === 'POST' && { body: '{}' }) });
+          expect(answer.status, `${method} ${path} with ${header} ${String(token)}`).toBe(401);
+          if (token === '') expect(await answer.json()).toEqual({ ok: false, message: 'A valid X-Docker-Token is required.' });
+        }
+      }
+    }
+    // the container healthcheck's probe needs no token and reaches neither Docker nor the disk
+    const health = await fetch(`${base}/healthz`);
+    expect([health.status, await health.json()]).toEqual([200, { ok: true }]);
+    expect(docker.calls).toEqual([]);
+
+    for (const header of ['x-docker-token', 'x-updater-token']) {
+      const status = await fetch(`${base}/status`, { headers: { [header]: TOKEN } });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({ ok: true, busy: false });
+    }
+
+    // a malformed path is answered, and the sidecar keeps serving
+    const malformed = await fetch(`${base}/previews/%E0%A4%A/exec`, { method: 'POST', headers: { 'x-updater-token': TOKEN }, body: '{}' });
+    expect(malformed.status).toBe(400);
+    expect((await fetch(`${base}/status`, { headers: { 'x-updater-token': TOKEN } })).status).toBe(200);
+  });
+});
+
+describe('deploy', () => {
+  const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+  const DEPLOY = join(ROOT, 'deploy');
+
+  const composeText = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
+  const dockerfile = readFileSync(join(DEPLOY, 'Dockerfile'), 'utf8');
+  const runtimeStage = dockerfile.slice(dockerfile.search(/^FROM .* AS runtime$/m));
+
+  /** The text of one top-level service block (two-space indent) of the compose file. */
+  const serviceBlock = (name: string): string => new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  \\S|(?![\\s\\S]))`, 'm').exec(composeText)?.[1] ?? '';
+  const relay = serviceBlock('relay');
+  const docker = serviceBlock('relay-docker');
+
+  test('the root compose file runs relay and relay-docker always-on, with the Docker socket on relay-docker alone and every interpolated variable forwarded to it', () => {
+    expect(relay).not.toBe('');
+    expect(docker).not.toBe('');
+    expect(composeText).not.toMatch(/^\s*profiles:/m);
+    expect(composeText).not.toContain('10.99.0.1');
+    expect(relay).not.toContain('/var/run/docker.sock');
+    expect(docker).toContain('/var/run/docker.sock:/var/run/docker.sock');
+    expect(dockerfile).toMatch(/install -d -m 0700 -o relay -g relay \/home\/relay\/\.relay-v3/);
+    expect(dockerfile).toMatch(/^USER relay$/m);
+    expect(dockerfile).not.toMatch(/relay-sandbox|relay-agent|\bsudo\b|Option B/i);
+    expect(composeText).not.toMatch(/relay-sandbox|relay-agent|\bsudo\b|Option B|UPDATER_AGENT_/i);
+
+    // every variable the file interpolates reaches relay-docker, so an in-app `compose up` never reverts to a default
+    const interpolated = [...new Set([...composeText.matchAll(/\$\{([A-Z_]+)/g)].map((m) => m[1] ?? ''))].sort();
+    expect(interpolated).toEqual([...COMPOSE_VARS].sort());
+    const environment = docker.slice(docker.indexOf('    environment:'), docker.indexOf('    volumes:'));
+    for (const name of interpolated) expect(environment).toMatch(new RegExp(`^      ${name}: `, 'm'));
+    // the sidecar's healthcheck probes its own port
+    expect(docker).toContain("fetch('http://127.0.0.1:4179/healthz').then((r) => process.exit(r.ok ? 0 : 1)");
+    expect(docker).toMatch(/RELAY_DOCKER_PORT: "4179"/);
+  });
+
+  test('the one runtime image carries ffmpeg/ffprobe and the unpinned ACP adapter, and is stamped with the release it was built for', () => {
+    expect(runtimeStage).toMatch(/^FROM debian:bookworm-slim AS runtime$/m);
+    expect(dockerfile).toMatch(/^FROM [^\n]* debian:bookworm-slim AS builder$/m);
+    expect(runtimeStage).toMatch(/RELAY_TOOLS=\/opt\/relay-tools sh [^\n]*relay-setup-tools\.sh/);
+    // Debian's ffmpeg package installs both ffmpeg and ffprobe
+    expect(runtimeStage).toMatch(/apt-get install -y --no-install-recommends [^\n]*\bffmpeg\b/);
+    expect(runtimeStage).toMatch(/npm install -g [^\n]*@agentclientprotocol\/claude-agent-acp(?=\s|$)/);
+    // declared in the runtime stage (an ARG does not cross stages) and carried into the server's environment
+    expect(runtimeStage).toMatch(/^ARG RELAY_VERSION=""$/m);
+    expect(runtimeStage).toMatch(/^\s*RELAY_VERSION=\$\{RELAY_VERSION\}/m);
+
+    // relay-v3 ships one Dockerfile and one compose file: these
+    const listed = spawnSync('git', ['ls-files', '--', '.'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n');
+    const packaging = listed.filter((file) => /(^|\/)(Dockerfile|(docker-)?compose\.ya?ml)$/.test(file));
+    expect(packaging.sort()).toEqual(['deploy/Dockerfile', 'docker-compose.yml']);
+  });
+
+  test('the runtime image drops onto a v2 host: its tools, PATH, a port-following healthcheck and the v2 entry paths', () => {
+    const installs = [...runtimeStage.matchAll(/apt-get install -y --no-install-recommends ([^&]+)/g)].map((m) => m[1]).join(' ').split(/[\s\\]+/);
+    for (const tool of ['python3', 'python3-pip', 'python3-venv', 'sqlite3', 'jq', 'unzip', 'build-essential', 'gh', 'ffmpeg', 'git', 'docker-ce-cli', 'procps', 'ripgrep', 'iproute2', 'chromium', 'fonts-liberation', 'fonts-dejavu-core']) {
+      expect(installs).toContain(tool);
+    }
+    expect(runtimeStage).toMatch(/signed-by=\/etc\/apt\/keyrings\/githubcli-archive-keyring\.gpg\] https:\/\/cli\.github\.com\/packages /);
+    const path = /^\s*PATH="([^"]+)"/m.exec(runtimeStage)?.[1]?.split(':');
+    expect(path?.slice(0, 5)).toEqual(['/home/relay/.relay/tools/bin', '/home/relay/.relay/tools/cargo/bin', '/opt/relay-tools/node/bin', '/home/relay/.local/bin', '/home/relay/.npm-global/bin']);
+    expect(path).toContain('/usr/local/bin');
+    // compose sets PORT; a v2 host sets RELAY_SERVER_PORT, which a baked-in PORT would hide
+    expect(runtimeStage).not.toMatch(/^\s*PORT=/m);
+    expect(runtimeStage).toMatch(/^\s*CHROME_PATH=\/usr\/bin\/chromium\b/m);
+    expect(runtimeStage).toMatch(/^EXPOSE 8080$/m);
+    const probe = /^HEALTHCHECK [^\n]*\\\n\s*CMD (\[.*\])$/m.exec(runtimeStage)?.[1] ?? '[]';
+    expect(probe).toContain("process.env.PORT || process.env.RELAY_SERVER_PORT || '8080'");
+    expect(runtimeStage).toMatch(/ln -s \/app\/dist\/relay-server\.mjs \/app\/dist\/relay-server\.js\b/);
+    expect(runtimeStage).toMatch(/ln -s \/app\/dist\/relay-docker\.mjs \/app\/dist\/relay-updater\.mjs\b/);
+    expect(runtimeStage).toMatch(/ln -s \/app\/dist\/relay-docker\.mjs \/app\/scripts\/server\/app-updater\.mjs\b/);
+  });
+
+  const compose = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  test.skipIf(compose.status !== 0).each([['RELAY_DOCKER_TOKEN'], ['RELAY_UPDATER_TOKEN']])('Docker Compose accepts the root stack as written with %s', (tokenVar) => {
+    const env = { ...process.env, [tokenVar]: 'token' };
+    delete env[tokenVar === 'RELAY_DOCKER_TOKEN' ? 'RELAY_UPDATER_TOKEN' : 'RELAY_DOCKER_TOKEN'];
+    const checked = spawnSync('docker', ['compose', '-f', 'docker-compose.yml', 'config', '-q'], { cwd: ROOT, encoding: 'utf8', env });
+    expect(checked.stderr).toBe('');
+    expect(checked.status).toBe(0);
+  });
+
+  test.skipIf(compose.status !== 0).each<[Record<string, string>, string]>([
+    [{}, '8080'],
+    [{ PORT: '7070' }, '7070'],
+    [{ RELAY_PORT: '6060', PORT: '7070' }, '6060'],
+  ])('Docker Compose hands the server, its health check and the updater one port: %o', (set, port) => {
+    const env = { ...process.env, RELAY_DOCKER_TOKEN: 'token', RELAY_PORT: '', PORT: '', ...set };
+    const resolved = spawnSync('docker', ['compose', '--env-file', '/dev/null', '-f', 'docker-compose.yml', 'config', '--format', 'json'], { cwd: ROOT, encoding: 'utf8', env });
+    const { services } = JSON.parse(resolved.stdout) as { services: Record<string, { environment: Record<string, string> }> };
+    // the server prefers RELAY_PORT and the image's health check reads PORT, so both must say the same
+    for (const name of ['relay', 'relay-docker']) expect(services[name]?.environment).toMatchObject({ PORT: port, RELAY_PORT: port });
+    expect(services['relay-docker']?.environment['RELAY_DOCKER_HEALTH_URL']).toBe(`http://127.0.0.1:${port}/api/health`);
+  });
+});
+
+describe('health', () => {
+  const SOAK = { timeoutMs: 10_000, soakMs: 2_000, pollMs: 500, needed: 2 };
+
+  test('the dual soak never passes on two healthy checks less than the soak gap apart, even at the deadline', async () => {
+    const clock = fakeClock();
+    const start = clock.now();
+    // first healthy on the last poll before the deadline, healthy from then on
+    const late = async () => clock.now() >= start + SOAK.timeoutMs - SOAK.pollMs;
+    expect(await soakHealthy(late, SOAK, clock)).toBe(false);
+
+    const times: number[] = [];
+    const always = async () => (times.push(clock.now()), true);
+    expect(await soakHealthy(always, SOAK, clock)).toBe(true);
+    expect((times[1] ?? 0) - (times[0] ?? 0)).toBe(SOAK.soakMs);
+  });
+});
+
+describe('updater', () => {
+  let server: Server | undefined;
+  afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
+
+  /** The sidecar on a free port, running Docker commands through `docker`; answers its base URL. */
+  async function sidecar(docker: ReturnType<typeof scriptedDocker>, registryDeps: Pick<UpdaterDeps, 'latestDigest' | 'latestVersion'> = { latestDigest: async () => null, latestVersion: async () => null }): Promise<string> {
+    const updater = new Updater({ config: testConfig(relayHome()), run: docker.run, clock: fakeClock(), healthy: async () => true, ...registryDeps });
+    const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', worktreesRoot: () => '/relay/worktrees', host: '127.0.0.1' });
+    server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a', releases: new ReleaseJobs({ run: docker.run, spawn: scriptedSpawn().spawn, projectPath: () => '/work/p-a', worktreesRoot: () => '/work/worktrees' }) }, '127.0.0.1', 0);
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  test('POST /docker-prune runs `docker system prune -f` only behind the token, and answers a failed prune as an error', async () => {
+    let exit = 0;
+    const docker = scriptedDocker(() => ({ code: exit, output: exit === 0 ? 'Total reclaimed space: 1.2GB\n' : 'daemon unreachable' }));
+    const base = await sidecar(docker);
+    const prune = (token: string) => fetch(`${base}/docker-prune`, { method: 'POST', headers: { 'x-docker-token': token } });
+
+    expect((await prune('wrong')).status).toBe(401);
+    expect(docker.calls).toEqual([]);
+
+    const done = await prune(TOKEN);
+    expect(done.status).toBe(200);
+    expect(await done.json()).toEqual({ ok: true, output: 'Total reclaimed space: 1.2GB' });
+    expect(docker.calls).toEqual(['docker system prune -f']);
+
+    exit = 1;
+    const failed = await prune(TOKEN);
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toMatchObject({ ok: false, message: expect.stringContaining('daemon unreachable') });
+  });
+
+  test('POST /status forwards the body scheme to the digest and version lookups, and /status and /apply refuse an unknown scheme', async () => {
+    const seen: unknown[] = [];
+    const base = await sidecar(scriptedDocker(() => ''), {
+      latestDigest: async (_registry, _auth, scheme) => (seen.push(scheme), 'sha256:new'),
+      latestVersion: async (_registry, _digest, _auth, scheme) => (seen.push(scheme), '3.13.0'),
+    });
+    const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { 'x-docker-token': TOKEN }, body: JSON.stringify(body) });
+
+    expect((await post('/status', { registry: 'reg.local:5000', scheme: 'https' })).status).toBe(200);
+    expect(seen).toEqual(['https', 'https']);
+    for (const path of ['/status', '/apply']) {
+      const refused = await post(path, { scheme: 'ftp' });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ ok: false, message: expect.stringContaining('scheme must be') });
+    }
+  });
 });

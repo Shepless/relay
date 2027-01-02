@@ -1,5 +1,9 @@
-import { expect, test } from 'vitest';
+import { expect, test, afterEach, describe } from 'vitest';
 import { detectInstallMode, fetchHealth, layoutOf, nodeVersionOk, openBrowser, plistPath, portOf, prependToolsPath, unitPath, type Probe } from './runtime';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { releasePidFile } from './pid-file';
 
 const probe = (over: Partial<Probe> & { files?: readonly string[]; real?: string } = {}): Probe => ({
   env: {},
@@ -79,4 +83,21 @@ test('the browser opener stays closed on headless Linux, SSH sessions and CI', (
   expect(openBrowser('http://x', 'linux', launch, { DISPLAY: ':0', SSH_CONNECTION: '1 2 3 4' })).toBe(false);
   expect(openBrowser('http://x', 'darwin', launch, { SSH_TTY: '/dev/pts/0' })).toBe(false);
   expect(openBrowser('http://x', 'darwin', launch, { CI: 'true' })).toBe(false);
+});
+
+describe('pid-file', () => {
+  let dir = '';
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  test('a pid file is removed only by the pid it records, and a missing one is no error', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'relay-pid-'));
+    const file = join(dir, 'relay.pid');
+    await releasePidFile(file, 1);
+    writeFileSync(file, '77');
+    await releasePidFile(file, 88); // the update already recorded the server that replaces 88: it stays
+    expect(readFileSync(file, 'utf8')).toBe('77');
+    await releasePidFile(file, 77);
+    expect(existsSync(file)).toBe(false);
+    expect(readdirSync(dir)).toEqual([]); // no claim file is left behind
+  });
 });
