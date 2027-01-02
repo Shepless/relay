@@ -268,7 +268,7 @@ test('sidebar footer renders a standalone single-line reload pill when online wi
 
   renderShell(<PageHeader title="Work" />, { onReload });
   const footer = document.querySelector('footer') as HTMLElement;
-  const reloadBtn = footer.querySelector<HTMLButtonElement>('button[type="button"].rounded-full');
+  const reloadBtn = footer.querySelector<HTMLButtonElement>(':scope > button.rounded-full');
   expect(reloadBtn).not.toBeNull();
   expect(reloadBtn?.textContent).toBe('Reload for v3.40.0');
   expect(reloadBtn?.className).toContain('whitespace-nowrap');
@@ -282,7 +282,7 @@ test('sidebar footer renders a standalone single-line reload pill when online wi
   unmountPages();
   renderShell(<PageHeader title="Work" />, { onReload, offline: true });
   const offlineFooter = document.querySelector('footer') as HTMLElement;
-  expect(offlineFooter.querySelector('button.rounded-full')).toBeNull();
+  expect(offlineFooter.querySelector(':scope > button.rounded-full')).toBeNull();
   expect(offlineFooter.textContent).toContain('Offline');
   expect(offlineFooter.textContent).toContain('v3.40.0');
   expect(offlineFooter.querySelector('.break-all')).toBeNull();
@@ -290,7 +290,7 @@ test('sidebar footer renders a standalone single-line reload pill when online wi
   unmountPages();
   renderShell(<PageHeader title="Work" />);
   const onlineFooter = document.querySelector('footer') as HTMLElement;
-  expect(onlineFooter.querySelector('button.rounded-full')).toBeNull();
+  expect(onlineFooter.querySelector(':scope > button.rounded-full')).toBeNull();
   expect(onlineFooter.textContent).toContain('Connected');
   expect(onlineFooter.textContent).toContain('v3.40.0');
   expect(onlineFooter.querySelector('.break-all')).toBeNull();
@@ -442,14 +442,35 @@ test('top-level-prototypes-nav: the sidebar opens the Prototypes page in one cli
   await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p1/prototypes')));
 });
 
-test('the open page is marked with the accent tint and icon colour', () => {
+test('the open page is marked with a raised pill and icon colour, with no left accent bar', () => {
   setPhone(false);
   renderShell(<PageHeader title="Work" />);
   const active = document.querySelector('nav button[aria-current="page"]')!;
   expect(active.textContent).toBe('Work');
-  expect(active.classList).toContain('bg-selection');
-  expect(active.classList).toContain('before:bg-primary');
+  expect(active.classList).toContain('bg-secondary');
+  expect([...active.classList].filter((name) => name.startsWith('before:'))).toEqual([]);
   expect(active.querySelector('svg')!.classList).toContain('text-primary');
+});
+
+test('the desktop sidebar floats its pages and full-pill settings dock in one card; the phone dock keeps labelled touch buttons', () => {
+  setPhone(false);
+  renderShell(<PageHeader title="Work" />);
+  const card = document.querySelector('[data-desktop-sidebar] [data-slot="sidebar-card"]')!;
+  expect(card.querySelector('nav')).not.toBeNull();
+  const dock = card.querySelector('footer [data-settings-dock]')!;
+  expect(dock.classList).toContain('rounded-full');
+  for (const button of dock.querySelectorAll('button')) expect(button.classList).toContain('rounded-full');
+
+  unmountPages();
+  setPhone(true);
+  renderShell(<PageHeader title="Work" />);
+  clickButton(buttonsByLabel('Open navigation', topBar())[0]);
+  const buttons = [...document.querySelectorAll('[role="dialog"] [data-settings-dock] button')];
+  expect(buttons).toHaveLength(5);
+  for (const button of buttons) {
+    expect(button.classList).toContain('touch-target');
+    expect(button.classList).not.toContain('rounded-full');
+  }
 });
 
 function renderProjectInbox() {

@@ -778,6 +778,9 @@ body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
 @theme {
   --color-glass-edge: rgb(255 255 255 / 12%);
   --shadow-glass: 0 8px 24px rgb(0 0 0 / 32%), 0 2px 6px rgb(0 0 0 / 16%);
+  /* The active navigation and dock pill, and the sidebar's floating panel: a top sheen plus a soft drop shadow. */
+  --shadow-pill: inset 0 1px 0 var(--raised-edge), 0 1px 3px rgb(0 0 0 / 28%);
+  --shadow-sidebar-card: inset 0 1px 0 var(--raised-edge), 0 8px 24px rgb(0 0 0 / 28%), 0 2px 6px rgb(0 0 0 / 18%);
   --shadow-window: 0 0 0 1px rgb(0 0 0 / 35%), 0 2px 6px rgb(0 0 0 / 22%), 0 18px 40px rgb(0 0 0 / 38%), 0 40px 96px rgb(0 0 0 / 42%);
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -802,6 +805,7 @@ body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
   --color-del: var(--del);
   --color-del-wash: var(--del-wash);
   --background-image-sidebar-gradient: var(--sidebar-gradient);
+  --background-image-sidebar-card: linear-gradient(var(--card), color-mix(in srgb, var(--card), var(--background) 35%));
   --color-frame: var(--frame);
   --color-field-edge: var(--field-edge);
   --color-background: var(--background);

@@ -38,7 +38,7 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
         <div key={items[0]?.id} className="flex shrink-0 flex-col gap-0.5">
           {headings
             ? (headings[index]
-              ? <h2 className={cn('px-2.25 pb-1.25 text-[10.5px] leading-4 font-semibold tracking-[0.06em] text-muted-foreground/75 uppercase', index > 0 && 'mt-4.5')}>{headings[index]}</h2>
+              ? <h2 className={cn('px-2.25 pb-1.25 text-[10.5px] leading-4 font-semibold tracking-[0.06em] text-muted-foreground/80 uppercase', index > 0 && 'mt-4.5')}>{headings[index]}</h2>
               : <hr className="mx-2.25 mt-2.5 mb-2.25 border-hairline" />)
             : index > 0 && <hr className="mx-2.25 my-1.5 border-hairline" />}
           {items.map((item) => {
@@ -53,7 +53,7 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
                   'group relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 text-left font-medium transition-colors duration-100',
                   rowSize,
                   FOCUS_INSET,
-                  on ? 'bg-selection font-semibold text-foreground ring-1 ring-inset ring-primary/25 before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[2.5px] before:rounded-r before:bg-primary' : 'text-muted-foreground hover:bg-hairline hover:text-foreground',
+                  on ? 'bg-secondary font-semibold text-foreground shadow-pill ring-1 ring-inset ring-raised-edge' : 'text-muted-foreground hover:bg-hairline hover:text-foreground',
                 )}
               >
                 <Icon name={item.icon} size={18} className={on ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'} />
@@ -70,6 +70,8 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
 }
 
 const SURFACE = 'bg-sidebar bg-sidebar-gradient';
+/** The desktop sidebar's floating panel, below its top row and inset on the page canvas. */
+const CARD = 'm-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-raised-edge bg-sidebar-card shadow-sidebar-card';
 const PAGES = 'flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-2.25 pb-2';
 const BASE = 'shrink-0 border-t border-hairline bg-background/25 px-2.5 pt-1.5';
 
@@ -88,13 +90,15 @@ interface NavRailProps extends Omit<NavBodyProps, 'touch'> {
 /** The fixed, full-height desktop sidebar of Home, a project and Settings. It never collapses. */
 export function NavRail({ className, header, backAction, groups, headings, activeId, onSelect, label, emptyBody, footer }: NavRailProps) {
   return (
-    <aside data-desktop-sidebar aria-label="Sidebar" className={cn('flex w-rail-nav shrink-0 flex-col', SURFACE, className)}>
+    <aside data-desktop-sidebar aria-label="Sidebar" className={cn('flex w-rail-nav shrink-0 flex-col bg-background', className)}>
       {header ? <div className="header-surface px-2.5">{header}</div> : null}
-      <nav aria-label={label ?? 'Navigation'} className={PAGES}>
-        {backAction}
-        <NavGroups groups={groups} headings={headings} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} />
-      </nav>
-      {footer ? <div className={BASE}>{footer}</div> : null}
+      <div data-slot="sidebar-card" className={CARD}>
+        <nav aria-label={label ?? 'Navigation'} className={PAGES}>
+          {backAction}
+          <NavGroups groups={groups} headings={headings} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} />
+        </nav>
+        {footer ? <div className={BASE}>{footer}</div> : null}
+      </div>
     </aside>
   );
 }

@@ -87,7 +87,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
     footer: <SidebarFooter location={location} touch={phone} offline={offline} version={version} updateTo={updateTo} onReload={onReload} onNavigate={close} />,
   };
   return phone ? <NavDrawer {...sidebar} open={drawerOpen} onOpenChange={setDrawerOpen} />
-    : <NavRail {...sidebar} className="w-[var(--workspace-left)] border-r border-hairline" />;
+    : <NavRail {...sidebar} className="w-[var(--workspace-left)]" />;
 }
 
 export const ShellInbox = createContext({ open: false, trigger: null as ReactNode });
@@ -230,7 +230,7 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onReload, 
   };
   const footer = (
     <footer className="pt-2 pb-3">
-      <div data-settings-dock className={cn('mb-2 rounded-lg bg-background/35 px-1 py-0.5 ring-1 ring-inset ring-hairline', !touch && 'pointer-events-auto')}>
+      <div data-settings-dock className={cn('mb-2 bg-background/35 ring-1 ring-inset ring-hairline', touch ? 'rounded-lg px-1 py-0.5' : 'pointer-events-auto rounded-full p-[3px]')}>
         <SettingsDock activeSection={activeSection} touch={touch} offline={offline} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
       </div>
       {!offline && version !== null && onReload !== null ? (

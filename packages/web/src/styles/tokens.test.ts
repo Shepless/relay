@@ -76,8 +76,8 @@ test('text and every accent read at WCAG AA (>= 4.5:1) on base surfaces of every
     for (const text of ['foreground', 'muted-foreground']) {
       expect(contrast(token(block, text)!, headerBottom(block)), `${tint} --${text} on --header-bottom`).toBeGreaterThanOrEqual(4.5);
     }
-    // The sidebar section headings are muted text at 75%.
-    const heading = wash(token(block, 'muted-foreground')!, headerBottom(block), 0.75);
+    // The sidebar section headings are muted text at 80%.
+    const heading = wash(token(block, 'muted-foreground')!, headerBottom(block), 0.8);
     expect(contrast(heading, headerBottom(block)), `${tint} sidebar heading`).toBeGreaterThanOrEqual(4.5);
     expect(contrast(token(block, 'background')!, destructive), `${tint} text on --destructive`).toBeGreaterThanOrEqual(4.5);
     for (const accent of ACCENTS) {
@@ -162,6 +162,20 @@ test('every sidebar is raised above the canvas, no higher than the header, and i
     expect(sidebar, tint).toBeGreaterThan(luminance(token(block, 'background')!));
     expect(sidebar, tint).toBeLessThanOrEqual(luminance(headerBottom(block)));
     expect(luminance(token(block, 'sidebar-accent')!), tint).toBeGreaterThan(sidebar);
+  }
+});
+
+test('the floating sidebar panel stands off the canvas on every tint, and its headings still read', () => {
+  expect(css).toContain('--background-image-sidebar-card: linear-gradient(var(--card), color-mix(in srgb, var(--card), var(--background) 35%));');
+  for (const tint of TINTS) {
+    const block = tintBlock(tint);
+    const [card, canvas] = [token(block, 'card')!, token(block, 'background')!];
+    // The panel runs from --card down to a 65% mix of it with the canvas; both ends are lighter than the canvas.
+    for (const end of [card, wash(card, canvas, 0.65)]) {
+      expect(luminance(end), tint).toBeGreaterThan(luminance(canvas));
+      // Section headings are muted text at 80%.
+      expect(contrast(wash(token(block, 'muted-foreground')!, end, 0.8), end), `${tint} sidebar card heading`).toBeGreaterThanOrEqual(4.5);
+    }
   }
 });
 
