@@ -115,14 +115,3 @@ export const PARITY_DECISIONS = {
   destinations: [{ to: 'lead' }, { to: 'lead' }, { to: 'lead' }, { to: 'settings', section: 'workers' },
     { to: 'preview' }, { to: 'settings', section: 'subscriptions' }],
 };
-
-/** Single-row host replies force the tool to advance each stream independently. */
-export function parityPage(index = 0, snoozedIndex = 0) {
-  const position = ({ priority, kind, entityId, occurredAt, occurrence }: InboxItem) => ({ priority, kind, entityId, occurredAt, occurrence });
-  const asleep = sleeping[snoozedIndex]!;
-  return {
-    items: [open[index]!], snoozed: [asleep], counts: { open: open.length, snoozed: sleeping.length },
-    next: index + 1 < open.length ? position(open[index]!.item) : null,
-    snoozedNext: snoozedIndex + 1 < sleeping.length ? { ...position(asleep.item), until: asleep.until } : null,
-  };
-}
