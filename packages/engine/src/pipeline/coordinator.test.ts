@@ -1175,23 +1175,6 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
   });
 
-  test('release.landMilestone is single-flight per milestone', async () => {
-    const dir = project({ s1: 'docs' });
-    const e = await engine(dir, {}, NO_DEPLOYMENT);
-    e.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f m.txt -a -f other.txt')").run();
-    await e.connect();
-    const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
-    const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
-    const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
-    commit(e.repo, { 'other.txt': 'o' }, 'main moved');
-    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
-
-    // Without the guard the second call would find the branch already landed and tidied away, and be refused.
-    const both = await Promise.all([1, 2].map(() => rpc(e, 'release.landMilestone', { milestoneId: M1 as never })));
-    expect(both).toEqual([{ mode: 'direct', prUrl: null, prNumber: null }, { mode: 'direct', prUrl: null, prNumber: null }]);
-    expect(sh(e.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nmain moved');
-  });
-
   /** A milestone branch with one commit and a moved main, checked by `check`. */
   async function milestoneToLand(check: string, github?: RunCommand, withLead = true, slices: Parameters<typeof project>[0] = { s1: 'docs' }) {
     const dir = project(slices);

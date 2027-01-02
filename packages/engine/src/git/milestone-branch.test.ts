@@ -116,7 +116,7 @@ test('auto-push-failure-safe: a direct landing stands when its push is rejected 
   expect(await pushIfConfigured(repo.repo, 'gone', deps.run)).toEqual({ pushed: null, warning: expect.stringContaining('gone could not be pushed') });
 });
 
-test('landing directly rebases onto a moved target and tests again; a failing test or a conflict keeps the branch', async () => {
+test('landing directly rebases onto a moved target and tests again; a failing test keeps the branch', async () => {
   const moved = await milestone(fakeGitHub(() => undefined).run, false);
   commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
   const tip = sh(repo.repo, 'rev-parse', BRANCH);
@@ -199,24 +199,7 @@ test('a landing waiting on a test lease for the setup install ends when aborted'
   expect(sh(preview, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${BRANCH}`);
 });
 
-test('landing refuses, keeping what landed on the branch meanwhile, when the branch moved during the retest', async () => {
-  const moved = await milestone(fakeGitHub(() => undefined).run);
-  commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
-  let slice = '';
-  const racing = {
-    ...moved.deps,
-    retest: () => {
-      // A slice lands on the branch ref while the milestone worktree sits detached for the rebase.
-      slice = sh(repo.repo, 'commit-tree', `${BRANCH}^{tree}`, '-p', BRANCH, '-m', 'late slice');
-      sh(repo.repo, 'update-ref', `refs/heads/${BRANCH}`, slice);
-      return Promise.resolve({ passed: true, summary: 'passed' });
-    },
-  };
-  expect(await landMilestoneBranch(racing, 'm1', 'direct', never)).toMatchObject({ ok: false, reason: expect.stringContaining('moved to') });
-  expect([sh(repo.repo, 'rev-parse', BRANCH), sh(moved.preview, 'symbolic-ref', 'HEAD')]).toEqual([slice, `refs/heads/${BRANCH}`]);
-});
-
-test('milestone-lock-narrow: other merges take the lock and can move the branch while the landing re-tests', async () => {
+test('milestone-lock-narrow: other merges can move the branch while the landing re-tests, and the landing then refuses, keeping what they landed', async () => {
   const moved = await milestone(fakeGitHub(() => undefined).run);
   commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
   let slice = '';
@@ -257,6 +240,8 @@ test('landing as a pull request pushes the branch and opens one combined pull re
     return { ok: true, stdout: '' };
   });
   const { conn, deps, preview } = await milestone(run);
+  const loggedOut = fakeGitHub(() => ({ ok: false, reason: 'gh: not logged in' })).run;
+  expect(await landMilestoneBranch({ ...deps, run: loggedOut }, 'm1', 'pull_request', never)).toEqual({ ok: false, reason: 'gh: not logged in' });
   const main = sh(repo.repo, 'rev-parse', 'main');
   commit(preview, { 'm.txt': '// compat: undated' });
   for (const mode of ['direct', 'pull_request'] as const) {
@@ -315,11 +300,6 @@ test('a pull request with no recorded push is not forced, records what it pushes
   commit(preview, { 'o.txt': 'o' }, 'even more work');
   expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toEqual({ ok: false, reason: expect.stringContaining('changes Relay did not push') });
   expect([pushed(), sh(origin, 'rev-parse', BRANCH)]).toEqual([{ sha: tip }, theirs]);
-});
-
-test('landing as a pull request is refused where GitHub is not available', async () => {
-  const { deps } = await milestone(fakeGitHub(() => ({ ok: false, reason: 'gh: not logged in' })).run);
-  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toEqual({ ok: false, reason: 'gh: not logged in' });
 });
 
 test('serialized-pr-reconcile: a sync settles merged and closed pull requests, tidies a merged milestone, and asks GitHub nothing when none are open', async () => {

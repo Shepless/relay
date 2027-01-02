@@ -68,6 +68,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', as
   const [{ text }] = params.prompt;
   const call = (name, args) => fetch(env.RELAY_TOOL_URL + '/call', { method: 'POST', headers: { authorization: 'Bearer ' + env.RELAY_TOOL_TOKEN }, body: JSON.stringify({ name, arguments: args }) });
   if (text.includes('[write]')) writeFileSync('built.txt', 'built on the worker');
+  // the prompt comes back in the worker's commit, written before the reply ends the turn
+  if (text.includes('[capture]')) writeFileSync('built.txt', 'publish(' + JSON.stringify(text) + ')', { flag: 'wx' });
   if (text.includes('[stray]')) writeFileSync('stray.ts', 'out of scope');
   if (text.includes('[rule]')) await call('verdict', { verdict: 'approve', summary: 'Reads well on the worker' });
   if (text.includes('[cut]')) return void call('task_done', { task: 1 });

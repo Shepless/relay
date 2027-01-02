@@ -1,4 +1,4 @@
-// The server, the worker daemon and the project engine as three real processes, each killed at every hand-over point. The
+// The server, the worker daemon and the project engine as three real processes, killed at each hand-over point. The
 // next engine recovers as `main.ts` does, and the step is run again unless it was recorded as done, even when its returned work
 // has already landed: the work must be accepted once, leaving git and the job's state clean.
 import { WORKER_AGENT_FILES, WORKER_CHECK_FILES } from '@relay-v3/contract';
@@ -175,17 +175,19 @@ interface Point {
   readonly trap: 'check' | 'turn' | 'adoption' | { readonly stall: string };
   /** Whether main moves on before the merge, so the merge rebases and re-tests rather than checking the build as it is. */
   readonly mainMoved?: true;
+  /** Who is killed here: only those whose death leaves something no other case does. */
+  readonly victims: readonly Victim[];
 }
 
 const POINTS: readonly Point[] = [
-  { name: 'mid-transfer to the worker', step: 'merge', trap: { stall: `GET ${WORKER_CHECK_FILES.bundle}` } },
-  { name: 'mid-check', step: 'merge', trap: 'check' },
-  { name: 'mid-turn', step: 'agent', trap: 'turn' },
-  { name: 'mid-transfer back', step: 'agent', trap: { stall: `PUT ${WORKER_AGENT_FILES.result}` } },
-  { name: 'mid-adoption', step: 'agent', trap: 'adoption' },
-  { name: 'mid-retest', step: 'merge', trap: 'check', mainMoved: true },
+  { name: 'mid-transfer to the worker', step: 'merge', trap: { stall: `GET ${WORKER_CHECK_FILES.bundle}` }, victims: ['server'] },
+  { name: 'mid-check', step: 'merge', trap: 'check', victims: ['worker'] },
+  { name: 'mid-turn', step: 'agent', trap: 'turn', victims: ['worker', 'server'] },
+  { name: 'mid-transfer back', step: 'agent', trap: { stall: `PUT ${WORKER_AGENT_FILES.result}` }, victims: ['worker', 'engine'] },
+  { name: 'mid-adoption', step: 'agent', trap: 'adoption', victims: ['worker', 'engine'] },
+  { name: 'mid-retest', step: 'merge', trap: 'check', mainMoved: true, victims: ['engine', 'server'] },
 ];
-const CASES = POINTS.flatMap((point) => (['worker', 'engine', 'server'] as const).map((victim) => ({ ...point, victim })));
+const CASES = POINTS.flatMap((point) => point.victims.map((victim) => ({ ...point, victim })));
 
 /** A slice with a committed build, its main branch moved on when it is to be merged, and a trap for one hand-over. */
 function project({ trap, mainMoved }: Point) {

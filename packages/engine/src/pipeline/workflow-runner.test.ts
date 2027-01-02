@@ -618,36 +618,7 @@ describe('live delivery steps', () => {
     }
   });
 
-  test('a review-less workflow still reverts unimplicated test edits as scope_violation during repair', async () => {
-    const { conn, root, repo, worktrees, cleanup } = deliveryProject();
-    try {
-      conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run("grep -q '^ok$' built.txt");
-      const clock = testClock();
-      const flow = workflow('feature', {}, { review: { enabled: false } });
-      let repairs = 0;
-      const onPrompt = (cwd: string, prompt: string): void => {
-        if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), 'broken\n');
-        if (!prompt.includes('Repair this slice')) return;
-        repairs += 1;
-        if (repairs === 1) writeFileSync(join(cwd, 'other.test.ts'), 'it.skip("poison", () => {});\n');
-        else writeFileSync(join(cwd, 'built.txt'), 'ok\n');
-      };
-      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
-      runner.start('s1', flow);
-
-      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'check_repair' ORDER BY rowid").all())
-        .toEqual([{ outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null }]);
-      const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
-      expect(landed).toContain('built.txt');
-      expect(landed).not.toContain('other.test.ts');
-      expect(conn.prepare("SELECT 1 FROM pipeline_events WHERE kind = 'repair_scope_warning'").all()).toEqual([]);
-    } finally {
-      cleanup();
-    }
-  });
-
-  test('an unreviewed workflow reverts unrelated source edits as scope_violation with no repair_scope_warning event', async () => {
+  test('an unreviewed workflow reverts unrelated source and test edits as scope_violation with no repair_scope_warning event', async () => {
     const { conn, root, repo, worktrees, cleanup } = deliveryProject();
     try {
       conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run("grep -q '^ok$' built.ts");
@@ -660,6 +631,7 @@ describe('live delivery steps', () => {
         repairs += 1;
         if (repairs === 1) {
           writeFileSync(join(cwd, 'unrelated.ts'), 'export const drifted = true;\n');
+          writeFileSync(join(cwd, 'other.test.ts'), 'it.skip("poison", () => {});\n');
           writeFileSync(join(cwd, 'built.ts'), 'ok\n');
         } else {
           writeFileSync(join(cwd, 'built.ts'), 'ok\n');
@@ -675,6 +647,7 @@ describe('live delivery steps', () => {
       const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
       expect(landed).toContain('built.ts');
       expect(landed).not.toContain('unrelated.ts');
+      expect(landed).not.toContain('other.test.ts');
     } finally {
       cleanup();
     }
@@ -1741,6 +1714,8 @@ describe('onFailure policies', () => {
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
     expect(calls).toEqual(['build', 'review', 'repair', 'review', 'repair', 'review', 'merge', 'check_repair', 'merge']);
+    expect(conn.prepare("SELECT verdict, required_repair AS r FROM step_dispatches WHERE step_name = 'review' ORDER BY attempt").all())
+      .toEqual([{ verdict: 'changes_needed', r: 1 }, { verdict: 'changes_needed', r: 1 }, { verdict: 'approve_with_fixes', r: 0 }]);
   });
 
   test('a merge check still failing once its repairs are spent holds with the worktree intact instead of replanning', async () => {
@@ -1778,21 +1753,6 @@ describe('onFailure policies', () => {
     for (const [step, times] of Object.entries(expected)) expect(calls.filter((c) => c === step), step).toHaveLength(times);
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', hold: { code: 'escalation_exhausted' } });
     expect(runtimeRow(conn, 's1')).toMatchObject({ next_retry_at: null });
-  });
-
-  test('a review asking for changes is repaired and the checks run again before the merge', async () => {
-    const conn = testProject();
-    const clock = testClock();
-    const { adapters, calls } = scriptedAdapters({ review: ['changes_needed', 'approve'] });
-    const runner = testRunner(conn, adapters, clock);
-    addSlice(conn, 's1');
-    runner.start('s1', workflow('feature'));
-
-    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
-
-    expect(calls).toEqual(['build', 'review', 'repair', 'review', 'merge']);
-    const repaired = conn.prepare("SELECT verdict, required_repair AS r FROM step_dispatches WHERE step_name = 'review' ORDER BY attempt").all();
-    expect(repaired).toEqual([{ verdict: 'changes_needed', r: 1 }, { verdict: 'approve', r: 0 }]);
   });
 
   test.each(FAILURE_POLICIES)('under %s a needs_decision verdict goes straight to the owner with the milestone decisions shown', async (policy) => {

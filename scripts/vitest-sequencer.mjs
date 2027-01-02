@@ -20,7 +20,6 @@ const HEAVY_FIRST = [
   'packages/engine/src/views/chat.test.ts',
   'packages/web/src/screens/Workflows.test.tsx',
   'packages/web/src/screens/Work.test.tsx',
-  'packages/engine/src/pipeline/m54-rebase-healing.test.ts',
   'packages/engine/src/pipeline/crash-restart.test.ts',
   'packages/engine/src/pipeline/exit-gate.test.ts',
 ];

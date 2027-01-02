@@ -67,15 +67,7 @@ beforeAll(async () => {
   await savePairing(home, { workerId, credential: 'secret', server: `http://127.0.0.1:${String(port)}` } as Parameters<typeof savePairing>[1]);
   const bin = join(root, 'bin');
   mkdirSync(bin);
-  // Send the first prompt back in the worker's commit, alongside a deliberate ownership violation.
-  const capture = `
-require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
-  const { method, params } = JSON.parse(line);
-  if (method !== 'session/prompt') return;
-  const [{ text }] = params.prompt;
-  if (text.includes('[capture]')) writeFileSync('built.txt', 'publish(' + JSON.stringify(text) + ')', { flag: 'wx' });
-});`;
-  writeFileSync(join(bin, 'claude-agent-acp'), AGENT + capture, { mode: 0o755 });
+  writeFileSync(join(bin, 'claude-agent-acp'), AGENT, { mode: 0o755 });
   // the worker user's own git settings, which would drop the build's file or fail its commit
   writeFileSync(join(root, 'ignored'), 'built.txt\n');
   writeFileSync(join(root, 'gitconfig'), `[core]\n\texcludesFile = ${join(root, 'ignored')}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n`);
