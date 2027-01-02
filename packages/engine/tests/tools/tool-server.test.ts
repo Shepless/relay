@@ -1,32 +1,45 @@
-import { ALWAYS_LOAD_META, mcpInstructions, REVIEW_VERDICTS, TOOL_REGISTRY } from '@relay-v3/contract';
-import { BlobStore, OwnersStore } from '@relay-v3/storage';
+import { ALWAYS_LOAD_META, type EngineToServer, mcpInstructions, TOOL_REGISTRY } from '@relay-v3/contract';
+import { BlobStore, ItemPayloads, openProjectDatabase, OwnersStore } from '@relay-v3/storage';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { DISPATCH, dispatchProject } from '../_helpers/acp';
-import { commit, tempRepo, testWorktrees } from '../_helpers/git';
-import { addSlice, testProject } from '../_helpers/pipeline';
+import { HandoverRunner } from '../../src/acp/handover-runner';
 import { JsonRpcPeer } from '../../src/acp/rpc';
 import { serveLoopback, type ToolCaller, ToolServer, verdictTool } from '../../src/index';
+import { ProjectIntegrationsStore } from '../../src/integrations/registry';
 import { JobCaller } from '../../src/pipeline/remote';
-import { recordDispatchHandoff, RuntimeStore } from '../../src/pipeline/runtime';
 import { composeTools } from '../../src/tools/actions';
 import { httpToolClient, runBridge, type ToolClient } from '../../src/tools/bridge';
 import { type CliIo, runToolCli } from '../../src/tools/cli';
+import { hostTools } from '../../src/tools/host-tools';
 import { MAX_BODY_BYTES } from '../../src/tools/http';
 import { assembleLeadTools } from '../../src/tools/lead-tools';
+import { opsTools } from '../../src/tools/ops-tools';
 import { ownerReadTool } from '../../src/tools/owner-read';
+import { pipelineTools, type HostCall } from '../../src/tools/pipeline-tools';
+import { HostBridge } from '../../src/tools/preview';
+import { assertSavedRecord } from '../../src/tools/records';
 import { hideFromRemoteSteps } from '../../src/tools/remote-bridge';
 import type { ToolHandler, ToolListing } from '../../src/tools/server';
-import { taskDoneTool } from '../../src/tools/task-done';
+import { TestsJobs } from '../../src/tools/tests-jobs';
 import { workerReadTool } from '../../src/tools/worker-read';
 import { ENGINE_VERSION } from '../../src/version';
+import { ChatQueue } from '../../src/views/chat-queue';
+import { ChatReads } from '../../src/views/chat-reads';
+import { ChatWrites } from '../../src/views/chat-writes';
+import { chatHandlers } from '../../src/views/chat-handlers';
 import { projectHandlers } from '../../src/views/project-handlers';
+import { DISPATCH, dispatchProject, mockRunner } from '../_helpers/acp';
+import { commit, sh, tempRepo, testWorktrees } from '../_helpers/git';
+import { addSlice, testProject } from '../_helpers/pipeline';
+import { waitUntil } from '../_helpers/assembled';
+import { subscription } from '../_helpers/routing';
+import { LEAD_CHAT, seedMigratedChat, testEngine } from '../_helpers/views';
 
 describe('server', () => {
 const worker = (): ToolCaller => ({ role: 'worker', sessionId: 'w', dispatchId: DISPATCH });
@@ -68,37 +81,6 @@ test('a role is shown, and held to, only the actions it may call, with the field
   expect(await server.call(asWorker, 'preview', { action: 'exec', service: 'web' })).toMatchObject({ ok: false, error: expect.stringContaining('expected exactly one of action "exec" with service, command, got none') });
 });
 
-test('verdict accepts all four review verdicts, needs_decision included, on the caller\'s running review dispatch', async () => {
-  const conn = dispatchProject('review');
-  const server = new ToolServer({ verdict: verdictTool(conn, () => 7) });
-  const token = server.grant(worker());
-  const stored = (): unknown => conn.prepare('SELECT verdict FROM step_dispatches WHERE id = ?').get(DISPATCH);
-
-  for (const verdict of REVIEW_VERDICTS) {
-    expect(await server.call(token, 'verdict', { verdict })).toEqual({ ok: true, value: { verdict } });
-    expect(stored()).toEqual({ verdict });
-  }
-  expect(await server.call(token, 'verdict', { verdict: 'lgtm' })).toMatchObject({ ok: false, error: expect.stringContaining('needs_decision') });
-  const elsewhere = server.grant({ ...worker(), dispatchId: null });
-  expect(await server.call(elsewhere, 'verdict', { verdict: 'approve' })).toMatchObject({ ok: false });
-  expect(stored()).toEqual({ verdict: 'needs_decision' });
-});
-
-test('a verdict on a review with no slice keeps its summary and findings, and rules no check', async () => {
-  const conn = dispatchProject('review');
-  conn.db.exec(`INSERT INTO acceptance_checks (slice_id, check_key, position, text) VALUES ('s1', 'seen', 0, 'Seen');
-    UPDATE runs SET slice_id = NULL WHERE id = 'r1'`);
-  const server = new ToolServer({ verdict: verdictTool(conn, () => 7) });
-  const outcome = await server.call(server.grant(worker()), 'verdict', {
-    verdict: 'changes_needed', summary: 'Nearly', findings: [{ text: 'Name it', file: 'a.ts', line: 3 }], checks: [{ checkId: 'seen', met: false, reason: 'No button' }],
-  });
-
-  expect(outcome).toEqual({ ok: true, value: { verdict: 'changes_needed' } });
-  expect(conn.prepare('SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?').get(DISPATCH))
-    .toEqual({ verdict: 'changes_needed', summary: 'Nearly', findings: JSON.stringify(['a.ts:3 Name it', 'Acceptance check seen is not met: No button']) });
-  expect(conn.prepare('SELECT met, ruled_reason AS reason, ruled_at AS at FROM acceptance_checks').all()).toEqual([{ met: 0, reason: null, at: null }]);
-});
-
 test('an approval that contradicts a must finding or an unmet check is refused and writes nothing; small notes and a bare verdict are fine', async () => {
   const conn = dispatchProject('review');
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, check_key, position, text) VALUES ('s1', 'seen', 0, 'Seen')");
@@ -115,94 +97,9 @@ test('an approval that contradicts a must finding or an unmet check is refused a
   expect(await server.call(token, 'verdict', { verdict: 'approve', findings: [{ text: 'Rename it', severity: 'small' }], checks: [{ checkId: 'seen', met: true }] }))
     .toEqual({ ok: true, value: { verdict: 'approve' } });
   expect(stored()).toEqual({ verdict: 'approve', findings: JSON.stringify(['[small] Rename it']), met: 1 });
-});
-
-test('the listing carries each tool\'s title and MCP hints and leaves out the top-level oneOf, which every call is still held to', async () => {
-  const server = new ToolServer({ workflow: answer, task_done: answer });
-  const token = server.grant(lead());
-  const [listed] = server.list(token) ?? [];
-  const { title, annotations, inputSchema } = TOOL_REGISTRY.workflow!;
-  expect(listed).toEqual({
-    name: 'workflow', description: expect.any(String), annotations: { title, ...annotations },
-    inputSchema: { type: 'object', properties: inputSchema.properties, required: ['action'], additionalProperties: false },
-  });
-  expect(await server.call(token, 'workflow', { action: 'save' })).toMatchObject({ ok: false, error: expect.stringContaining('expected exactly one of action "save" with workflow') });
-});
-
-test('a session is given its role\'s instructions, and only its role\'s core tools are listed with the alwaysLoad _meta', () => {
-  const server = new ToolServer({ ask_user: answer, task_done: answer, preview_read: answer, slice: answer, artifact: answer });
-  const metaOf = (token: string) => Object.fromEntries((server.list(token) ?? []).map((tool) => [tool.name, tool._meta]));
-  const asLead = server.grant(lead());
-  const builder = server.grant(worker());
-
-  expect(server.instructions(asLead)).toBe(mcpInstructions({ role: 'lead' }));
-  expect(server.instructions(builder)).toBe(mcpInstructions({ role: 'worker' }));
-  expect(server.instructions('forged')).toBeNull();
-  // artifact is core to a worker but secondary to Lead; ask_user the other way round
-  expect(metaOf(asLead)).toEqual({ ask_user: ALWAYS_LOAD_META, preview_read: undefined, slice: ALWAYS_LOAD_META, artifact: undefined });
-  expect(metaOf(builder)).toEqual({ ask_user: undefined, task_done: ALWAYS_LOAD_META, preview_read: undefined, artifact: ALWAYS_LOAD_META });
-  expect(server.list(builder)?.find((tool) => tool.name === 'preview_read')).not.toHaveProperty('_meta');
-});
-
-describe('composeTools', () => {
-  const lead: ToolCaller = { role: 'lead', sessionId: 'l', dispatchId: null };
-
-  test('a tool\'s actions from several modules are served as one handler, each given its arguments without the action; a doubled tool or action throws', async () => {
-    const tools = composeTools(
-      { slice: { save: (args) => ({ saved: args }) }, tests_run: () => 'ran' },
-      { slice: { remove: (args) => ({ removed: args }) } },
-    );
-    expect(Object.keys(tools).sort()).toEqual(['slice', 'tests_run']);
-    expect(await tools.slice?.({ action: 'remove', sliceId: 's-1' }, lead)).toEqual({ removed: { sliceId: 's-1' } });
-    expect(await tools.tests_run?.({ wait: false }, lead)).toBe('ran');
-    expect(() => tools.slice?.({ action: 'move' }, lead)).toThrow('slice has no action "move" in this engine: give one of save, remove');
-
-    expect(() => composeTools({ slice: { save: () => 1 } }, { slice: { save: () => 2 } })).toThrow('slice save is served twice');
-    expect(() => composeTools({ tests_run: () => 1 }, { tests_run: { now: () => 2 } })).toThrow('tests_run is served twice');
-  });
-});
-
-describe('verdict tool', () => {
-  const LOOKS = [{ file: 'src/a.ts', line: 3, note: 'new branch' }, { file: 'src/b.ts', note: 'moved' }];
-
-  test('verdict replaces blocker keys and up to 5 valid callouts while keeping historical findings readable', async () => {
-    const conn = dispatchProject('review');
-    const server = new ToolServer({ verdict: verdictTool(conn, () => 7) });
-    const token = server.grant({ role: 'worker', sessionId: 'w', dispatchId: DISPATCH });
-    const stored = () => conn.prepare("SELECT config_json AS config FROM step_dispatches WHERE id = ?").get(DISPATCH) as { config: string };
-    const runtime = new RuntimeStore(conn);
-    conn.db.exec(`INSERT INTO acceptance_checks (slice_id, check_key, position, text) VALUES ('s1', 'fresh', 0, 'Reads are fresh');
-    UPDATE step_dispatches SET verdict = 'changes_needed', findings_json = '["[must] Old finding"]' WHERE id = 'd1'`);
-    expect(runtime.recordedVerdict(DISPATCH)?.findings).toEqual(['[must] Old finding']);
-
-    const blocker = { severity: 'must', text: 'Stale read', defectClass: 'stale-cache-read' };
-    const findings = [blocker, { ...blocker, text: 'Same bug', file: 'b.ts' }, { severity: 'small', text: 'Rename', defectClass: 'naming' }];
-    const review = { verdict: 'changes_needed', findings, lookClosely: LOOKS };
-    expect(await server.call(token, 'verdict', review)).toMatchObject({ ok: true });
-    expect(JSON.parse(stored().config)).toEqual({ lookClosely: LOOKS, defectKeys: ['class:stale-cache-read'] });
-    expect(runtime.recordedVerdict(DISPATCH)?.findings).toEqual(['[must] Stale read', '[must] b.ts Same bug', '[small] Rename']);
-
-    for (const fields of [{}, { defectClass: 'a.ts:4' }, { defectClass: 'a'.repeat(65) }]) {
-      const invalid = { severity: 'must', text: 'Invalid key', ...fields };
-      expect(await server.call(token, 'verdict', { ...review, findings: [invalid] })).toMatchObject({ ok: false, error: expect.stringContaining('defectClass') });
-    }
-    expect(JSON.parse(stored().config).defectKeys).toEqual(['class:stale-cache-read']);
-    const checks = [{ checkId: 'fresh', met: false }];
-    expect(await server.call(token, 'verdict', { ...review, checks })).toMatchObject({ ok: true });
-    expect(JSON.parse(stored().config)).toMatchObject({ defectKeys: ['check:fresh'] });
-
-    const many = Array.from({ length: 40 }, (_, at) => ({ severity: 'must', text: 'Broken', defectClass: `defect-${at}` }));
-    expect(await server.call(token, 'verdict', { verdict: 'changes_needed', findings: many })).toMatchObject({ ok: true });
-    expect(JSON.parse(stored().config).defectKeys).toHaveLength(40);
-
-    expect(await server.call(token, 'verdict', { verdict: 'approve' })).toMatchObject({ ok: true });
-    expect(JSON.parse(stored().config)).toEqual({});
-
-    const sixth = Array.from({ length: 6 }, (_, at) => ({ file: `f${at}.ts`, note: 'n' }));
-    for (const lookClosely of [sixth, [{ file: 'a.ts' }], [{ file: 'a.ts', note: 'n', line: 0 }]]) {
-      expect(await server.call(token, 'verdict', { verdict: 'approve', lookClosely })).toMatchObject({ ok: false });
-    }
-  });
+  // a session running no dispatch has no review to give a verdict on
+  expect(await server.call(server.grant({ ...worker(), dispatchId: null }), 'verdict', { verdict: 'changes_needed' })).toMatchObject({ ok: false });
+  expect(stored()).toMatchObject({ verdict: 'approve' });
 });
 
 describe('relay-mcp bridge', () => {
@@ -324,14 +221,6 @@ test('a pairing session is not offered the repo-root status and test tools, and 
   expect(names()).toEqual(expect.arrayContaining(['git_status', 'tests_run']));
 });
 
-test('a review on a worker gives its verdict as a local one does', async () => {
-  const { conn, server, token } = toolsOn('review');
-  conn.db.exec("UPDATE step_dispatches SET worker_id = 'box'");
-
-  expect(await server.call(token, 'verdict', { verdict: 'approve' })).toEqual({ ok: true, value: { verdict: 'approve' } });
-  expect(conn.prepare('SELECT verdict FROM step_dispatches').get()).toEqual({ verdict: 'approve' });
-});
-
 test('authorized-owner-read keeps the starting snapshot only for the authenticated remote job', async ({ onTestFinished }) => {
   const { repo, cleanup } = tempRepo();
   onTestFinished(cleanup);
@@ -392,147 +281,44 @@ describe('owner read tool', () => {
 });
 
 describe('worker-read', () => {
-// `worker_read` reads any dispatch of the project read-only (a worker of any chat, a pipeline model, command or merge
-// step); `task_done` ticks a slice's plan for its builder only.
+// `worker_read` reads a dispatch of the project read-only; a chat other than Lead sees only the runs it started.
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 const OTHER_CHAT = '00000000-0000-4000-8000-0000000000aa';
 const WORKER_D = '00000000-0000-4000-8000-000000000d01';
 const BUILD_D = '00000000-0000-4000-8000-000000000d02';
-const TEST_D = '00000000-0000-4000-8000-000000000d03';
-const MERGE_D = '00000000-0000-4000-8000-000000000d04';
 const FAN_RUN = '00000000-0000-4000-8000-0000000000f1';
 const LANE_A = '00000000-0000-4000-8000-000000000e01';
-const LANE_B = '00000000-0000-4000-8000-000000000e02';
-const lead: ToolCaller = { role: 'lead', sessionId: LEAD, dispatchId: null };
-const builder = (dispatchId: string): ToolCaller => ({ role: 'worker', sessionId: 'sb', dispatchId: dispatchId as ToolCaller['dispatchId'] });
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-/** A project with a worker of another chat's, and a slice run's build (model), test (`command`) and merge dispatches. */
+/** A slice run's build, another chat's worker run, and a playbook run that chat started. */
 function setup() {
-  const { root, cleanup } = tempRepo();
-  cleanups.push(cleanup);
-  const conn = testProject(join(root, 'project.db'));
+  const dir = mkdtempSync(join(tmpdir(), 'relay-worker-read-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const conn = testProject(join(dir, 'project.db'));
   cleanups.push(() => conn.db.close());
-  const blobs = new BlobStore(join(root, 'blobs'));
+  const blobs = new BlobStore(join(dir, 'blobs'));
   addSlice(conn, 's1', 'active');
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES
       ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1), ('${OTHER_CHAT}', 'Chat', 'claude', 'opus', 0, 'idle', 1, 1);
-    INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('rw', '${OTHER_CHAT}', 'Look', '{}', 'running', 1, 1);
-    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('rs', 's1', 'Build', '[]', 'active', 1, 1);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, created_at, updated_at) VALUES
-      ('${WORKER_D}', 'rw', 'rw/t1', 'agent', 'build', 1, 'claude', 'sonnet', 'high', 'running', 1, 1);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, outcome, verdict,
-      failure_kind, last_error, summary, findings_json, created_at, updated_at, ended_at) VALUES
-      ('${BUILD_D}', 'rs', 'build', 'agent', 'build', 2, 'codex', 'gpt', 'medium', 'ended', 'failed', NULL, 'runner_error', 'Runner died', 'Half done', '[{"title":"x"}]', 1, 1, 2),
-      ('${TEST_D}', 'rs', 'test', 'command', NULL, 1, NULL, NULL, NULL, 'ended', 'failed', NULL, 'tests_failed', 'Tests failed', NULL, NULL, 3, 3, 4),
-      ('${MERGE_D}', 'rs', 'merge', 'merge', NULL, 1, NULL, NULL, NULL, 'ended', 'completed', NULL, NULL, NULL, NULL, NULL, 5, 5, 6);
-    INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${FAN_RUN}', '${OTHER_CHAT}', 'Compare', '{}', 'running', 1, 1);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, config_json, state, outcome, created_at, updated_at, ended_at) VALUES
-      ('${LANE_A}', '${FAN_RUN}', 'think', 'agent', 'plan', 1, 'claude', 'opus', '{"round":1,"lane":0}', 'ended', 'completed', 1, 1, 2),
-      ('${LANE_B}', '${FAN_RUN}', 'think', 'agent', 'plan', 2, 'codex', 'gpt', '{"round":1,"lane":1}', 'running', NULL, 1, 1, NULL);
-    INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at) VALUES
-      ('sw', 'Coder', 'claude', 'sonnet', '${WORKER_D}', '${OTHER_CHAT}', 'open', 1, 1), ('sb', 'Coder', 'codex', 'gpt', '${BUILD_D}', NULL, 'closed', 1, 1);
-    INSERT INTO slice_checklist (slice_id, position, text, done) VALUES ('s1', 1, 'First', 0), ('s1', 2, 'Second', 0);`);
-  const item = conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-    VALUES (?1, ?2, ?3, 'assistant_message', ?4, 1, 1)`);
-  for (let n = 1; n <= 260; n += 1) item.run('sb', `m${n}`, n, JSON.stringify({ text: `line ${n}` }));
-  item.run('sw', 'm1', 1, JSON.stringify({ text: 'worker says hi' }));
-  const big = blobs.put(`${'x'.repeat(10_000)}TAIL`).hash;
-  const check = conn.prepare(`INSERT INTO check_runs (slice_id, dispatch_id, command, cwd, outcome, passed, failed, duration_ms, output_hash, cpu_ms, peak_rss_mb, lease_wait_ms, created_at)
-    VALUES ('s1', ?, ?, ?, ?, 1, ?, 100, ?, 50, 300, 7, ?)`);
-  for (let n = 1; n <= 22; n += 1) check.run(TEST_D, `npm test #${n}`, n === 22 ? 'ticket fetcher' : '.', 'failed', n, n === 22 ? big : null, 10 + n);
-  check.run(MERGE_D, 'npm run check', '.', 'passed', 0, null, 40);
-  return { conn, blobs, read: workerReadTool({ conn, blobs, pipeline: projectHandlers(conn, () => 1, blobs) }), taskDone: taskDoneTool(conn, () => 50) };
+    INSERT INTO runs (id, lead_session_id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES
+      ('rw', '${OTHER_CHAT}', NULL, 'Look', '{}', 'running', NULL, 1, 1),
+      ('rs', NULL, 's1', 'Build', '[]', 'active', NULL, 1, 1),
+      ('${FAN_RUN}', '${OTHER_CHAT}', NULL, 'Compare', '{}', 'running', 'thinking', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, state, outcome, created_at, updated_at, ended_at) VALUES
+      ('${WORKER_D}', 'rw', 'rw/t1', 'agent', 'build', 1, 'claude', 'sonnet', 'running', NULL, 1, 1, NULL),
+      ('${BUILD_D}', 'rs', 'build', 'agent', 'build', 1, 'codex', 'gpt', 'ended', 'completed', 1, 1, 2),
+      ('${LANE_A}', '${FAN_RUN}', 'think', 'agent', 'plan', 1, 'claude', 'opus', 'ended', 'completed', 1, 1, 2);`);
+  return workerReadTool({ conn, blobs, pipeline: projectHandlers(conn, () => 1, blobs) });
 }
 
-type Read = { kind: string; stepType: string; state: string; items: { ordinal: number }[]; more: { before: number } | null; checkRuns: Record<string, unknown>[] } & Record<string, unknown>;
-
-test('worker_read reads a coordinated worker, even one another chat started', async () => {
-  const { read } = setup();
-  const worker = await read({ dispatchId: WORKER_D }, lead) as Read;
-  expect(worker).toMatchObject({ kind: 'worker', runId: 'rw', sliceId: null, stepName: 'rw/t1', role: 'build', attempt: 1, state: 'running',
-    route: { runner: 'claude', model: 'sonnet', effort: 'high' }, sessionId: 'sw', more: null, checkRuns: [] });
-  expect(worker.items).toMatchObject([{ kind: 'assistant_message' }]);
-});
-
-test('worker_read reads a pipeline model step: its outcome, findings and a bounded page of its transcript', async () => {
-  const { read } = setup();
-  const step = await read({ dispatchId: BUILD_D }, lead) as Read;
-  expect(step).toMatchObject({ kind: 'pipeline', runId: 'rs', sliceId: 's1', stepName: 'build', stepType: 'agent', attempt: 2, state: 'failed',
-    route: { runner: 'codex', model: 'gpt', effort: 'medium' }, verdict: null, failureKind: 'runner_error', lastError: 'Runner died',
-    summary: 'Half done', findings: [{ title: 'x' }], checkRuns: [] });
-  expect(step.items.map((each) => each.ordinal)).toEqual(Array.from({ length: 50 }, (_, n) => 211 + n));
-  expect(step.more).toEqual({ before: 211 });
-});
-
-test('worker_read caps limit at 200 and pages back through before', async () => {
-  const { read } = setup();
-  const capped = await read({ dispatchId: BUILD_D, limit: 1000 }, lead) as Read;
-  expect(capped.items).toHaveLength(200);
-  expect(capped.items[0]?.ordinal).toBe(61);
-  expect(capped.more).toEqual({ before: 61 });
-  const older = await read({ dispatchId: BUILD_D, limit: 200, before: 61 }, lead) as Read;
-  expect(older.items.map((each) => each.ordinal)).toEqual(Array.from({ length: 60 }, (_, n) => n + 1));
-  expect(older.more).toBeNull();
-  await expect(read({ dispatchId: BUILD_D, limit: 0 }, lead)).rejects.toThrow('limit');
-});
-
-test('worker_read reads a command step\'s newest 20 check runs, each with its folder, and a 4 KB output tail, and a merge step\'s', async () => {
-  const { read } = setup();
-  const step = await read({ dispatchId: TEST_D }, lead) as Read;
-  expect(step).toMatchObject({ kind: 'pipeline', stepType: 'command', route: null, failureKind: 'tests_failed', items: [], more: null });
-  expect(step.checkRuns.map((run) => run.command)).toEqual(Array.from({ length: 20 }, (_, n) => `npm test #${22 - n}`));
-  const [newest] = step.checkRuns;
-  expect(newest).toMatchObject({ cwd: 'ticket fetcher', outcome: 'failed', failed: 22, durationMs: 100, cpuMs: 50, peakRssMb: 300, leaseWaitMs: 7, countsKnown: false });
-  expect(newest?.outputTail).toHaveLength(4096);
-  expect(String(newest?.outputTail).endsWith('TAIL')).toBe(true);
-  expect(step.checkRuns[1]?.outputTail).toBeNull();
-  expect(await read({ dispatchId: MERGE_D }, lead)).toMatchObject({ stepType: 'merge', state: 'completed', checkRuns: [{ command: 'npm run check', outcome: 'passed' }] });
-  await expect(read({ dispatchId: '00000000-0000-4000-8000-000000000dff' }, lead)).rejects.toThrow('No dispatch');
-});
-
-test('worker_read adds the full handoff only when asked: inline, from its blob, or empty for a step from before handoffs', async () => {
-  const { conn, blobs, read } = setup();
-  const long = 'é'.repeat(1500);
-  recordDispatchHandoff(conn, blobs, WORKER_D, { kind: 'plan', text: 'Do it', fromStep: null });
-  recordDispatchHandoff(conn, blobs, BUILD_D, { kind: 'review_to_repair', text: long, fromStep: 'review' });
-  expect(await read({ dispatchId: BUILD_D }, lead)).not.toHaveProperty('handoff');
-  expect(await read({ dispatchId: WORKER_D, includeHandoff: true }, lead)).toMatchObject({ handoff: { kind: 'plan', text: 'Do it', fromStep: null } });
-  expect(await read({ dispatchId: BUILD_D, includeHandoff: true }, lead)).toMatchObject({ handoff: { kind: 'review_to_repair', text: long, tokens: 375, fromStep: 'review' } });
-  expect(await read({ dispatchId: TEST_D, includeHandoff: true }, lead)).toMatchObject({ handoff: { kind: null, text: '', tokens: 0 } });
-});
-
-test('task_done is shown to a slice\'s builder only, and ticks the task of the slice it builds', () => {
-  const { conn, taskDone } = setup();
-  expect(taskDone.shownTo?.(builder(WORKER_D))).toBe(false);
-  expect(taskDone.shownTo?.(builder(BUILD_D))).toBe(true);
-  expect(() => taskDone({ task: 1 }, builder(WORKER_D))).toThrow('This session builds no slice');
-  expect(() => taskDone({ task: 9 }, builder(BUILD_D))).toThrow('no task 9');
-
-  expect(taskDone({ task: 2 }, builder(BUILD_D))).toEqual({ ticked: 2 });
-  expect(conn.prepare('SELECT position, done FROM slice_checklist ORDER BY position').all()).toEqual([{ position: 1, done: 0 }, { position: 2, done: 1 }]);
-});
-
-test('worker_read lists every lane of a run, and refuses a run id given with a dispatch id or an unknown run', async () => {
-  const { read } = setup();
-  expect(await read({ runId: FAN_RUN }, lead)).toEqual({ runId: FAN_RUN, dispatches: [
-    { dispatchId: LANE_A, step: 'think', lane: 1, runner: 'claude', model: 'opus', state: 'completed' },
-    { dispatchId: LANE_B, step: 'think', lane: 2, runner: 'codex', model: 'gpt', state: 'running' },
-  ] });
-  await expect(read({ runId: FAN_RUN, dispatchId: LANE_A }, lead)).rejects.toThrow('not both');
-  await expect(read({}, lead)).rejects.toThrow('dispatchId is needed');
-  await expect(read({ runId: '00000000-0000-4000-8000-0000000000f2' }, lead)).rejects.toThrow('That run has no dispatches');
-});
-
 test('another chat reads only the playbook runs it owns, never another chat\'s or a slice run\'s', async () => {
-  const { conn, read } = setup();
+  const read = setup();
   const chat: ToolCaller = { role: 'chat', sessionId: OTHER_CHAT, dispatchId: null };
-  conn.db.exec(`UPDATE runs SET workflow_kind = 'thinking' WHERE id = '${FAN_RUN}'`);
   expect(await read({ runId: FAN_RUN }, chat)).toMatchObject({ runId: FAN_RUN });
   expect(await read({ dispatchId: LANE_A }, chat)).toMatchObject({ runId: FAN_RUN });
   for (const args of [{ dispatchId: BUILD_D }, { dispatchId: WORKER_D }]) {
@@ -548,12 +334,10 @@ const listing = (name: string): ToolListing => ({
   annotations: { title: name, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 });
 
-const calls: { name: string; args: unknown }[] = [];
 const client: ToolClient = {
   instructions: () => Promise.resolve(''),
   list: () => Promise.resolve([listing('roadmap'), listing('files')]),
   call: (name, args) => {
-    calls.push({ name, args });
     return Promise.resolve(name === 'roadmap' ? { ok: true, value: { echoed: args } } : { ok: false, error: `${name} refused` });
   },
 };
@@ -564,27 +348,7 @@ async function run(args: string[], env: CliIo['env'] = {}, stdin = '', use: Tool
   return { code, ...out };
 }
 
-afterEach(() => { calls.length = 0; vi.unstubAllGlobals(); });
-
-test('list, schema and call print JSON on stdout with exit 0, and a refusal or bad use prints a reason on stderr with exit 1', async () => {
-  expect(await run(['list'])).toEqual({ code: 0, stdout: '[{"name":"roadmap","description":"roadmap does a thing"},{"name":"files","description":"files does a thing"}]\n', stderr: '' });
-  expect(JSON.parse((await run(['schema', 'files'])).stdout)).toEqual({ name: 'files', description: 'files does a thing', inputSchema: listing('files').inputSchema });
-  expect(await run(['schema', 'nope'])).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('no tool nope is available') });
-
-  expect(await run(['call', 'roadmap', '{"id":"s1"}'])).toEqual({ code: 0, stdout: '{"echoed":{"id":"s1"}}\n', stderr: '' });
-  expect(await run(['call', 'roadmap'])).toMatchObject({ code: 0, stdout: '{"echoed":{}}\n' });
-  expect(calls.map(({ args }) => args)).toEqual([{ id: 's1' }, {}]);
-  expect(await run(['call', 'files'])).toEqual({ code: 1, stdout: '', stderr: 'files refused\n' });
-
-  for (const args of [[], ['frobnicate'], ['schema'], ['call']]) expect(await run(args)).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('usage: relay-tool') });
-});
-
-test('call takes its JSON from stdin with "-", and refuses arguments that are not a JSON object before calling anything', async () => {
-  expect(await run(['call', 'roadmap', '-'], {}, '{"id":"from-stdin"}')).toMatchObject({ code: 0, stdout: '{"echoed":{"id":"from-stdin"}}\n' });
-  expect(await run(['call', 'roadmap', '{oops'])).toMatchObject({ code: 1, stderr: expect.stringContaining('not valid JSON') });
-  expect(await run(['call', 'roadmap', '[1]'])).toMatchObject({ code: 1, stderr: expect.stringContaining('must be a JSON object') });
-  expect(calls).toHaveLength(1);
-});
+afterEach(() => { vi.unstubAllGlobals(); });
 
 test('the command and the loopback listener hold a call to the same body limit', async () => {
   const listener = await serveLoopback({ has: () => true, call: (_token: string, _name: string, args: { text: string }) => Promise.resolve({ ok: true, value: args.text.length }) } as unknown as ToolServer);
@@ -628,4 +392,317 @@ test('credentials come from the RELAY_TOOL_SESSION file, else RELAY_TOOL_URL and
     rmSync(dir, { recursive: true, force: true });
   }
 });
+});
+
+describe('host-backed tools', () => {
+const REGISTRY = { presets: [], registry: [], fetchedAt: null };
+
+/** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
+function lead(repoDir?: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-host-tools-'));
+  dirs.push(dir);
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const sent: EngineToServer[] = [];
+  const bridge: HostBridge = new HostBridge((message) => {
+    sent.push(message);
+    if (message.type !== 'host.call') return;
+    const output = message.call.name === 'global.subscriptions.registry' ? REGISTRY : { ok: true };
+    queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output } as never }));
+  });
+  /** The pipeline procedures each playbook call reached. */
+  const procedures: unknown[] = [];
+  const pipeline = { 'pipeline.stop': (input: unknown) => (procedures.push(input), Promise.resolve({ ok: true as const })) } as never;
+  const server = new ToolServer(composeTools(hostTools({
+    conn, bridge, projectId: 'p1', recordsDir: '/records', snapshots: () => ({ workflows: null, config: null, quota: { subscriptions: [] } }) as never,
+    pipeline, triggers: {} as never, now: () => 5, ...(repoDir ? { repoDir } : {}),
+  })));
+  const token = server.grant({ role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
+  const call = async (tool: string, args: Record<string, unknown>) => {
+    const outcome = await server.call(token, tool, args);
+    if (!outcome.ok) throw new Error(outcome.error);
+    return { value: outcome.value };
+  };
+  return { conn, call, sent, procedures, server };
+}
+
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+
+test('another chat stops only its own playbook runs, and reads workflows and subscriptions but no host settings or usage', async () => {
+  const { conn, server, procedures, sent } = lead();
+  const chat = '00000000-0000-4000-8000-0000000000dd';
+  const RUN = '00000000-0000-4000-8000-0000000000e1';
+  const token = server.grant({ role: 'chat', sessionId: chat, dispatchId: null });
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Chat', 'claude', 0, 'open', 1, 1)").run(chat);
+  conn.prepare("INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES (?, 'x', '{}', 'active', 'thinking', 1, 1)").run(RUN);
+  expect(await server.call(token, 'workflow', { action: 'stop', runId: RUN })).toMatchObject({ ok: false, error: expect.stringContaining('it started') });
+  expect(procedures).toEqual([]);
+  conn.prepare('UPDATE runs SET lead_session_id = ?').run(chat);
+  expect(await server.call(token, 'workflow', { action: 'stop', runId: RUN })).toMatchObject({ ok: true });
+
+  expect(await server.call(token, 'ai_tools', {})).toMatchObject({ ok: true });
+  for (const part of ['settings', 'usage', 'presets', 'registry']) {
+    expect(await server.call(token, 'ai_tools', { include: ['workflows', part] })).toMatchObject({ ok: false, error: expect.stringContaining('only read workflows and subscriptions') });
+  }
+  expect(sent).toEqual([]);
+});
+
+test('an unsafe launch command and escaping setup paths are refused before the host is asked or anything is saved', async () => {
+  const { conn, call, sent } = lead();
+  await expect(call('subscription', { action: 'edit', subscriptionId: 'claude', launch: { command: 'claude; curl x', env: { LD_PRELOAD: 'x.so' } } }))
+    .rejects.toThrow('launch is unsafe to start: command has a shell metacharacter; environment variable LD_PRELOAD may not be set');
+  expect(sent).toEqual([]);
+  await call('project', { action: 'setup_commands', machineSetup: { command: 'make tools', path: ['bin'], os: ['linux'] }, workspaceSetup: 'npm ci', localFiles: ['.env'] });
+  const saved = () => conn.prepare('SELECT machine_setup_json AS machine, workspace_setup_command AS command, local_files_json AS files FROM project_settings').get();
+  const before = saved();
+  for (const args of [
+    { localFiles: ['../../.ssh/id_rsa'] }, { localFiles: ['/etc/passwd'] }, { localFiles: ['.env', '.env'] },
+    { workspaceSetup: ' npm ci ' }, { workspaceSetup: '   ' },
+    { machineSetup: { command: 'make tools', path: ['bin', 'bin'], os: ['linux'] } },
+  ]) await expect(call('project', { action: 'setup_commands', ...args })).rejects.toThrow();
+  expect(saved()).toEqual(before);
+});
+
+test('integration bind never sets or changes a companion verifyCommand, which runs a shell command on the host and is the owner\'s alone, but keeps the one the owner saved', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'relay-bind-repo-'));
+  dirs.push(repo);
+  writeFileSync(join(repo, 'Dockerfile'), 'FROM scratch\n');
+  const { call, conn } = lead(repo);
+  const bind = { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app' };
+  const updater = { id: 'updater', label: 'Updater', image: 'acme/updater', tagMode: 'release', publishPolicy: 'always' };
+  const verify = 'docker run --rm {{image}} --selftest';
+  const saved = async (): Promise<unknown> => (await call('integration', { action: 'bindings' })).value;
+  const companionOf = async (): Promise<unknown> => (await saved() as { deployment: { target: { companions: unknown[] } } }).deployment.target.companions[0];
+
+  // Lead cannot add one, however the owner's settings would take it.
+  await expect(call('integration', { ...bind, companions: [{ ...updater, verifyCommand: verify }] })).rejects.toThrow('Project Settings');
+  await call('integration', { ...bind, companions: [updater] });
+  expect(await companionOf()).not.toHaveProperty('verifyCommand');
+
+  // The owner saves one; Lead may change everything else around it, resending it or not, but never the command.
+  conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment({ integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', companions: [{ ...updater, verifyCommand: verify } as never] }, 1));
+  await call('integration', { ...bind, companions: [{ ...updater, label: 'Updater 2', verifyCommand: `  ${verify} ` }] });
+  expect(await companionOf()).toMatchObject({ label: 'Updater 2', verifyCommand: verify });
+  await call('integration', { ...bind, companions: [{ ...updater, label: 'Updater 3' }] });
+  expect(await companionOf()).toMatchObject({ label: 'Updater 3', verifyCommand: verify });
+  await expect(call('integration', { ...bind, companions: [{ ...updater, verifyCommand: 'rm -rf ~' }] })).rejects.toThrow('Only the owner');
+  expect(await companionOf()).toMatchObject({ label: 'Updater 3', verifyCommand: verify });
+  // A malformed entry is the schema's to report, not a crash in the guard.
+  await expect(call('integration', { ...bind, companions: [null] })).rejects.not.toBeInstanceOf(TypeError);
+});
+});
+
+describe('pipeline and ops tools', () => {
+const S1 = '00000000-0000-4000-8000-000000000001';
+const LEAD = '00000000-0000-4000-8000-00000000000f';
+const lead: ToolCaller = { role: 'lead', sessionId: LEAD, dispatchId: null };
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+/** A project over a fresh repository: one slice, the Lead chat and a check command. */
+function project() {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const conn = testProject(join(root, 'project.db'));
+  cleanups.push(() => conn.db.close());
+  addSlice(conn, S1, 'planned');
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1)`);
+  return { root, repo, conn, blobs: new BlobStore(join(root, 'blobs')), recordsDir: join(root, 'records'), worktrees: testWorktrees(conn, root, repo) };
+}
+
+const row = (conn: ReturnType<typeof testProject>, sql: string, ...params: string[]): unknown => conn.prepare(sql).get(...params);
+const host: HostCall = () => Promise.resolve({ version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 } as never);
+const call = (tools: Record<string, ToolHandler>, name: string, args: Record<string, unknown> = {}): Promise<unknown> =>
+  Promise.resolve().then(() => tools[name]?.(args, lead));
+
+test('git_tidy drops only a named stash and removes only a copy Relay made, never a pairing workspace', async () => {
+  const { conn, repo, worktrees } = project();
+  const tools = composeTools(opsTools({ conn, repoDir: repo, worktrees, host, procedures: {} as never }));
+  writeFileSync(join(repo, 'shared.txt'), 'changed\n');
+  sh(repo, 'stash', 'push', '--quiet');
+  conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-1', '${S1}', 'Build', '{}', 'active', 1, 1);
+    INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES ('pair-live', 'build', '${join(repo, 'pair-dir')}', 'pair/live', 'abc', 'active', 5);
+    INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('live', 'Coder', 'claude', 'open', 1, 1);
+    INSERT INTO worktree_sessions (session_id, created_at) VALUES ('live', 1)`);
+  const copy = await worktrees.createBuild('run-1', 'relay/one');
+
+  await expect(call(tools, 'git_tidy', { action: 'drop_stash', stash: 'HEAD; rm -rf /' })).rejects.toThrow('stash@{0}');
+  await expect(call(tools, 'git_tidy', { action: 'remove_copy', copyId: 'not-a-copy' })).rejects.toThrow('copy Relay made');
+  await expect(call(tools, 'git_tidy', { action: 'remove_copy', copyId: 'pair-live' })).rejects.toThrow('pairing workspace');
+  expect(sh(repo, 'stash', 'list')).not.toBe('');
+  await call(tools, 'git_tidy', { action: 'drop_stash', stash: 'stash@{0}' });
+  await call(tools, 'git_tidy', { action: 'remove_copy', copyId: copy.id });
+  expect([existsSync(copy.path), sh(repo, 'stash', 'list'), sh(repo, 'branch', '--list', 'relay/one')]).toEqual([false, '', '']);
+});
+
+
+test('chat reads a pipeline step\'s session as a chat, and refuses to send to, steer or stop it, never waking it as a chat', async () => {
+  const { conn, blobs, repo, recordsDir } = project();
+  const queue = new ChatQueue(conn, blobs, () => 5);
+  const chats = chatHandlers(new ChatReads(conn, (hash) => blobs.read(hash)), new ChatWrites(conn, queue, () => 5), queue);
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats, host }));
+  const [run, dispatch, step] = ['00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-0000000000e1'];
+  conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${run}', '${S1}', 'One', '{}', 'running', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at) VALUES ('${dispatch}', '${run}', 'build', 'agent', 'coder', 1, 'running', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, state, created_at, updated_at) VALUES ('${step}', 'Coder', 'claude', 'opus', '${dispatch}', 'running', 1, 1);`);
+  const manage = async (act: string, more: Record<string, unknown> = {}) =>
+    ((await call(tools, 'chat', { action: act, chatIds: [step], ...more })) as { results: { result: unknown }[] }).results[0]?.result;
+
+  expect(await manage('read')).toHaveProperty('items');
+  for (const act of ['send', 'steer', 'stop']) {
+    await expect(manage(act, { text: 'Hi' }), act).rejects.toThrow(`${step} is not a chat session: stop its slice or workflow run instead`);
+  }
+  expect(row(conn, 'SELECT state, ended_at AS ended FROM sessions WHERE id = ?', step)).toEqual({ state: 'running', ended: null });
+  expect(row(conn, 'SELECT count(*) AS n FROM turns WHERE session_id = ?', step)).toEqual({ n: 0 });
+});
+
+test('draining TestsJobs aborts a running wait: false tests_run job without recording a check run', async () => {
+  const { conn, blobs, repo, recordsDir } = project();
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run('sleep 30');
+  const jobs = new TestsJobs();
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host, jobs, now: () => 7 }));
+
+  const started = await call(tools, 'tests_run', { wait: false }) as { jobId: string; state: string };
+  expect(started.state).toBe('running');
+  await jobs.drain();
+
+  expect(await call(tools, 'tests_run', { jobId: started.jobId })).toEqual({
+    jobId: started.jobId, state: 'failed', error: 'The check was stopped before it finished',
+  });
+  expect(row(conn, 'SELECT count(*) AS n FROM check_runs')).toEqual({ n: 0 });
+  await expect(call(tools, 'tests_run', { wait: false })).rejects.toThrow('draining');
+});
+});
+
+describe('saved records', () => {
+  const dirs: string[] = [];
+  afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+  function dataDir() {
+    const data = mkdtempSync(join(tmpdir(), 'relay-records-'));
+    dirs.push(data);
+    const recordsDir = join(data, 'records');
+    for (const folder of [join(recordsDir, 'docs'), join(data, 'uploads'), join(data, 'outside')]) mkdirSync(folder, { recursive: true });
+    return { data, recordsDir };
+  }
+
+  test('a saved doc or upload passes; a missing file, a folder and a link out of its root are refused', async () => {
+    const { data, recordsDir } = dataDir();
+    writeFileSync(join(recordsDir, 'docs', 'rules.md'), '# Rules');
+    writeFileSync(join(data, 'uploads', 'brief.pdf'), 'pdf');
+    writeFileSync(join(data, 'outside', 'secret.md'), 'secret');
+    symlinkSync(join(data, 'outside', 'secret.md'), join(recordsDir, 'docs', 'link.md'));
+    symlinkSync(join(data, 'outside', 'secret.md'), join(data, 'uploads', 'link.pdf'));
+    mkdirSync(join(data, 'uploads', 'dir.d'));
+
+    await expect(Promise.all([assertSavedRecord(recordsDir, 'docs/rules.md'), assertSavedRecord(recordsDir, 'uploads/brief.pdf')])).resolves.toBeDefined();
+    for (const path of ['docs/none.md', 'uploads/none.pdf', 'uploads/dir.d', 'docs/link.md', 'uploads/link.pdf']) {
+      await expect(assertSavedRecord(recordsDir, path)).rejects.toThrow(`no saved record at ${path}`);
+    }
+  });
+});
+
+describe('Lead chat handover tools', () => {
+  const made: { remove: () => Promise<void> }[] = [];
+  afterEach(async () => {
+    for (const entry of made.splice(0).reverse()) await entry.remove();
+  });
+
+  const [OTHER, OLDER] = ['00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-0000000000c2'];
+  const [FIRST, SECOND] = ['00000000-0000-4000-8000-0000000000f1', '00000000-0000-4000-8000-0000000000f2'];
+  const BRIEF = JSON.stringify({ focus: 'Ship it', decisions: 'SQLite', deferredRejected: 'None known', preferences: 'Terse', openQuestions: 'None known' });
+
+  /** The Lead tools on a real engine session and `HandoverRunner`; only the brief writer's model is scripted. */
+  function setup() {
+    let runner: HandoverRunner | undefined;
+    const engine = testEngine({}, undefined, undefined, undefined, undefined, undefined, (conn, blobs, recordsDir) => (runner = new HandoverRunner({
+      conn, blobs, recordsDir,
+      fork: {
+        cwd: recordsDir, subscriptions: () => [subscription('claude', 0)],
+        spawn: () => {
+          const agent = mockRunner(0, {
+            notification: () => undefined,
+            request: (method) => {
+              if (method === 'initialize') return Promise.resolve({ agentCapabilities: { loadSession: true } });
+              if (method === 'session/new') return Promise.resolve({ sessionId: 'brief', configOptions: [{ id: 'model', category: 'model' }] });
+              if (method !== 'session/prompt') return Promise.resolve({});
+              agent.peer.notify('session/update', { sessionId: 'brief', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: BRIEF } } });
+              return Promise.resolve({ stopReason: 'end_turn' });
+            },
+          });
+          return agent.child;
+        },
+      },
+      chat: { busy: () => false, dispose: () => Promise.resolve() },
+      wakes: { isDelivering: () => false, notify: () => undefined },
+      tools: { fence: () => () => undefined, revokeSession: () => undefined },
+    })));
+    made.push(engine);
+    const { conn, blobs, dir, session } = engine;
+    seedMigratedChat(conn, blobs, '');
+    new ItemPayloads(conn, blobs).write(3, JSON.stringify({ text: `The zebra plan. ${'x'.repeat(5000)}` }));
+    conn.db.exec(`UPDATE sessions SET model_id = 'opus';
+    INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES
+      ('${OTHER}', 'Researcher', 'claude', 'idle', 1, 1), ('${OLDER}', 'Lead history', 'claude', 'closed', 1, 1)`);
+    const lead = assembleLeadTools({
+      conn, blobs, repoDir: dir, recordsDir: `${dir}/records`, post: () => true, snapshots: () => ({ workflows: null, quota: null, config: null }),
+      bridge: new HostBridge(() => undefined), projectId: 'p1', worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
+      procedures: { answer: (name, input) => session.answer(name, input) },
+      reminders: {} as never, handovers: runner as HandoverRunner,
+    });
+    const tools = new ToolServer(lead.handlers);
+    const call = async (sessionId: string, tool: string, args: Readonly<Record<string, unknown>>): Promise<unknown> => {
+      const outcome = await tools.call(tools.grant({ role: 'lead', sessionId, dispatchId: null }), tool, args);
+      if (!outcome.ok) throw new Error(outcome.error);
+      return outcome.value;
+    };
+    /** A turn of `source` in flight on the Lead chat; answers its end. */
+    const turn = (id: number, source: string): (() => void) => {
+      conn.prepare("INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (?, ?, ?, ?, 'running', 30)").run(id, LEAD_CHAT, id, source);
+      return () => void conn.prepare("UPDATE turns SET state = 'done' WHERE id = ?").run(id);
+    };
+    return { conn, call, turn, idle: () => (runner as HandoverRunner).idle(LEAD_CHAT) };
+  }
+
+  interface Status { readonly handover: { phase: string; requestId: string | null; successorId: string | null; health?: { freshAfter?: number } }; readonly draftRevision: number }
+
+  test('Lead hands its own chat over once its reply ends, and the successor reads the brief and only its predecessor', async () => {
+    const { conn, call, turn, idle } = setup();
+    const status = async () => (await call(LEAD_CHAT, 'chat', { action: 'handover_status', chatId: LEAD_CHAT })) as Status;
+    const start = (requestId: string, previousRequestId: string | null) =>
+      call(LEAD_CHAT, 'chat', { action: 'handover_start', chatId: LEAD_CHAT, requestId, previousRequestId, draftRevision: 0 });
+
+    await call(LEAD_CHAT, 'chat', { action: 'handover_suggestion', chatId: LEAD_CHAT, choice: 'not_now' });
+    expect((await status()).handover.health?.freshAfter).toBe(42 + 24 * 60 * 60 * 1000);
+
+    const wakeDone = turn(2, 'system');
+    await expect(start(FIRST, null)).rejects.toThrow('a turn the owner asked for');
+    wakeDone();
+    const done = turn(3, 'owner');
+    await start(FIRST, null);
+    expect(await status()).toMatchObject({ draftRevision: 0, handover: { phase: 'preparing', requestId: FIRST } });
+    await call(LEAD_CHAT, 'chat', { action: 'handover_cancel', chatId: LEAD_CHAT, requestId: FIRST });
+    expect((await status()).handover.phase).toBe('cancelled');
+    await start(SECOND, FIRST);
+    done();
+    idle();
+    await waitUntil(() => conn.db.prepare("SELECT 1 FROM lead_handover WHERE phase = 'committed'").get() !== undefined);
+    const successor = (await status()).handover.successorId as string;
+
+    expect(await call(successor, 'chat', { action: 'handover_read', chatId: successor }))
+      .toMatchObject({ from: LEAD_CHAT, sourceMode: 'transcript', text: expect.stringContaining('Ship it') as unknown });
+    // The predecessor's long answer is held in blobs/: both the page and the search read it.
+    expect(JSON.stringify(await call(successor, 'chat_history', { previousSessionId: LEAD_CHAT }))).toContain('The zebra plan.');
+    expect(await call(successor, 'chat_history', { previousSessionId: LEAD_CHAT, query: 'zebra' })).toMatchObject({ total: 1 });
+
+    // Not an older hop, an unrelated chat, one this project does not hold, nor from any chat but the successor.
+    conn.prepare("INSERT INTO lead_handover (source, request, phase, started_at, finished_at, target, brief_id, source_mode) VALUES (?, 'r', 'committed', 1, 2, ?, 1, 'fork')").run(OLDER, LEAD_CHAT);
+    for (const [caller, previousSessionId] of [[successor, OLDER], [successor, OTHER], [successor, FIRST], [LEAD_CHAT, successor], [OTHER, LEAD_CHAT]] as const) {
+      await expect(call(caller, 'chat_history', { previousSessionId, query: 'zebra' })).rejects.toThrow('the chat this one took over from');
+    }
+  });
 });

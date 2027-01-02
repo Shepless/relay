@@ -73,6 +73,3 @@ export class HostBridge {
     });
   }
 }
-
-/** The name the `preview_*` forwarding was first given; the same bridge. */
-export { HostBridge as PreviewForwarder };

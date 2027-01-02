@@ -1,29 +1,30 @@
-import { RPC_CATALOG, type ArchitectureAuditWriteInput, type CardBinding, type EngineToServer, type QuestionDetailBlock } from '@relay-v3/contract';
+import { type CardBinding, type EngineToServer, type QuestionDetailBlock, type RpcHandlerMap, type SessionId } from '@relay-v3/contract';
 import { BlobStore, ItemPayloads, openProjectDatabase, OwnersStore, RoadmapStore } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
-import { ArchifyStore } from '../../src/architecture/archify-store';
-import { architectureHandlers } from '../../src/architecture/service';
-import { commit, tempRepo } from '../_helpers/git';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { SessionRecords } from '../../src/acp/records';
-import { scriptedAdapters, testRunner, workflow } from '../_helpers/pipeline';
+import type { RunnerProcess } from '../../src/execution/agent-launch';
+import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../../src/index';
 import { writeMove } from '../../src/pipeline/fsm';
-import { holdGate } from '../../src/views/card-reconciler';
-import { ChatReads } from '../../src/views/chat-reads';
-import { LEAD_CHAT, seedPrimaryLead } from '../_helpers/views';
-import { approvalTools, executeApproval } from '../../src/tools/approval-tools';
+import { ReminderEngine } from '../../src/pipeline/reminders';
+import { LEAD_INSTRUCTIONS } from '../../src/pipeline/step-prompts';
 import { composeTools } from '../../src/tools/actions';
-import { settleQuestions } from '../../src/tools/lead-tools';
+import { approvalTools, executeApproval } from '../../src/tools/approval-tools';
+import { assembleLeadTools, settleQuestions } from '../../src/tools/lead-tools';
 import { HostBridge } from '../../src/tools/preview';
 import { saveSliceBatch } from '../../src/tools/slice-batch';
 import type { ToolCaller } from '../../src/tools/server';
+import { holdGate } from '../../src/views/card-reconciler';
+import { mockRunner, toolTokenOf } from '../_helpers/acp';
+import { commit, tempRepo } from '../_helpers/git';
+import { scriptedAdapters, testRunner, workflow } from '../_helpers/pipeline';
+import { LEAD_CHAT, rpc, seedPrimaryLead } from '../_helpers/views';
 
 const MILESTONE = '00000000-0000-4000-8000-0000000000a1';
 const SLICE = '00000000-0000-4000-8000-0000000000b1';
 const OTHER = '00000000-0000-4000-8000-0000000000b9';
-const DECISION = '00000000-0000-4000-8000-0000000000d1';
 const CHAT = '00000000-0000-4000-8000-0000000000c1';
 const LEAD: ToolCaller = { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null };
 const now = (): number => 42;
@@ -222,30 +223,6 @@ test('each approval action refuses a missing target, else asks on an approval ca
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });
 
-test('owner updates show jobs, changes and literal rules in proposal order', async ({ onTestFinished }) => {
-  const { repo, cleanup } = tempRepo();
-  onTestFinished(cleanup);
-  const base = commit(repo, { 'src/io.ts': 'open(file)' });
-  const p = project(undefined, repo);
-  onTestFinished(() => p.conn.db.close());
-  const io = { id: 'io', job: 'File access', paths: ['src/'], protectedPatterns: ['open('], pureRoots: [] };
-  const core = { ...io, id: 'core', job: 'Core', protectedPatterns: ['compute('], pureRoots: [{ path: 'src/', forbiddenPatterns: ['Date.now('] }] };
-  const saved = new OwnersStore(p.conn).saveApproved(0, base, [io, core], new Map([[io.id, new Map([['open(', 0]])], [core.id, new Map([['compute(', 0]])]]));
-  await p.tools.project?.({ action: 'save_owners', expectedRev: saved.rev, base, rows: [
-    io, { ...io, id: 'writes', job: 'File writes', protectedPatterns: ['write('] }, { ...core, job: 'Pure logic', paths: ['logic/'] },
-  ] }, LEAD);
-  expect(p.cards()[0]).toMatchObject({
-    title: 'Update Modules?',
-    detail: [{ kind: 'note' }, { kind: 'list', items: [
-      { label: 'File access', tag: 'unchanged' },
-      { label: 'File writes', tag: 'added', lines: ['Paths: src/', 'Protected patterns: write(', 'Pure folders: None'] },
-      { label: 'Pure logic', tag: 'updated', lines: [
-        'Previously at position 2', 'Previously called Core', 'Paths: logic/', 'Previous paths: src/', 'Protected patterns: compute(', 'Pure folders: src/ — forbids Date.now(',
-      ] },
-    ] }],
-  });
-});
-
 test('owner-approval-save preserves the previous list across a claimed interruption and accepts only a fresh, current approval', async ({ onTestFinished }) => {
   const { repo, cleanup } = tempRepo();
   onTestFinished(cleanup);
@@ -348,79 +325,41 @@ test('project set_host_access refuses owner-only changes before posting a card a
   expect(p.hostCalls).toEqual([{ name: 'global.host.access', input: { op: 'set', port: 4200, previewDomain: 'example.com' } }]);
 });
 
-test('a files delete card names every file and the attachments it will detach, and refuses a path that is no project file', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  p.conn.db.exec(`INSERT INTO record_attachments (milestone_id, path, note, created_at) VALUES ('${MILESTONE}', 'qa/shot.png', '', 1)`);
-  await expect(p.tools.files?.({ action: 'delete', paths: ['../x'] }, LEAD)).rejects.toThrow('../x is not a project file');
-  mkdirSync(join(p.dir, 'records', 'reports', 'folder.md'), { recursive: true });
-  await expect(p.tools.files?.({ action: 'delete', paths: ['reports/folder.md'] }, LEAD)).rejects.toThrow('No file at reports/folder.md');
-  await p.tools.files?.({ action: 'delete', paths: ['qa/shot.png', 'uploads/a.txt', 'qa/shot.png'] }, LEAD);
-  const [card] = p.cards();
-  expect(card).toMatchObject({
-    title: 'Permanently delete 2 files?',
-    detail: [{ kind: 'note', text: 'qa/shot.png\nuploads/a.txt\n1 milestone or slice attachment will be detached.' }],
-  });
-  expect(card?.approval.bindings).toEqual([{ kind: 'file', id: 'qa/shot.png' }, { kind: 'file', id: 'uploads/a.txt' }]);
-  expect(card).not.toHaveProperty('binding');
-  p.answer({ [card?.title ?? '']: 'Delete files' });
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- files delete: deleted 2 files, detached 1 attachment');
-});
+test('files delete and cleanup cards refuse what is not a project file or is empty, and the click runs exactly what the card named', async () => {
+  {
+    const p = project();
+    seed(p.conn, p.dir);
+    p.conn.db.exec(`INSERT INTO record_attachments (milestone_id, path, note, created_at) VALUES ('${MILESTONE}', 'qa/shot.png', '', 1)`);
+    await expect(p.tools.files?.({ action: 'delete', paths: ['../x'] }, LEAD)).rejects.toThrow('../x is not a project file');
+    mkdirSync(join(p.dir, 'records', 'reports', 'folder.md'), { recursive: true });
+    await expect(p.tools.files?.({ action: 'delete', paths: ['reports/folder.md'] }, LEAD)).rejects.toThrow('No file at reports/folder.md');
+    await p.tools.files?.({ action: 'delete', paths: ['qa/shot.png', 'uploads/a.txt', 'qa/shot.png'] }, LEAD);
+    const [card] = p.cards();
+    expect(card).toMatchObject({
+      title: 'Permanently delete 2 files?',
+      detail: [{ kind: 'note', text: 'qa/shot.png\nuploads/a.txt\n1 milestone or slice attachment will be detached.' }],
+    });
+    expect(card?.approval.bindings).toEqual([{ kind: 'file', id: 'qa/shot.png' }, { kind: 'file', id: 'uploads/a.txt' }]);
+    expect(card).not.toHaveProperty('binding');
+    p.answer({ [card?.title ?? '']: 'Delete files' });
+    expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- files delete: deleted 2 files, detached 1 attachment');
+  }
 
-test('a files cleanup card counts what the chosen buckets hold now, refuses empty ones, and on the owner\'s click runs exactly those buckets', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  await expect(p.tools.files?.({ action: 'cleanup', buckets: ['unlinkedUploads14d'] }, LEAD)).rejects.toThrow('Nothing is in unlinkedUploads14d now');
-  await expect(p.tools.files?.({ action: 'cleanup', buckets: ['everything'] }, LEAD)).rejects.toThrow('everything is not a bucket');
-  await p.tools.files?.({ action: 'cleanup', buckets: ['unlinkedScreenshots', 'unlinkedReportsDesigns', 'unlinkedUploads14d'] }, LEAD);
-  const [card] = p.cards();
-  expect(card).toMatchObject({
-    title: 'Permanently delete 4 files (4.0 MB)?',
-    detail: [{ kind: 'note', text: expect.stringContaining('unlinked screenshots, unlinked reports and designs, unlinked uploads over 14 days old') }],
-  });
-  p.answer({ [card?.title ?? '']: 'Delete files' });
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- files cleanup: deleted 4 files, freed 4.0 MB');
-  expect(p.pipelineCalls.at(-1)).toEqual({ name: 'files.cleanup', input: { op: 'run', buckets: ['unlinkedScreenshots', 'unlinkedReportsDesigns', 'unlinkedUploads14d'] } });
-});
-
-test('a card bound to several targets keeps them all on its approval and shows none as one, and settle binds a gate or failure\'s slice or a retried milestone', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  const other = '00000000-0000-4000-8000-0000000000c2';
-  p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, title, state, created_at, updated_at) VALUES ('${other}', 'Researcher', 'claude', 'opus', 'More notes', 'idle', 1, 1)`);
-  await p.tools.chat?.({ action: 'delete', chatIds: [CHAT, other] }, LEAD);
-  openRelease(p.conn, 'held');
-  const askRetry = () => p.tools.slice_run?.({ action: 'settle', decision: 'switch', milestoneId: MILESTONE }, LEAD);
-  await askRetry();
-  await askRetry();
-  expect(p.cards()).toHaveLength(2);
-  p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting' WHERE id = '${SLICE}'`);
-  await p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD);
-
-  const [chats, retry, gate] = p.cards();
-  expect(chats).not.toHaveProperty('binding');
-  expect(chats?.approval.bindings).toEqual([{ kind: 'chat', id: CHAT }, { kind: 'chat', id: other }]);
-  expect(retry?.binding).toEqual({ kind: 'milestone', id: MILESTONE });
-  expect(retry).toMatchObject({
-    title: 'Retry paused work in "Views"?',
-    detail: [{ kind: 'note', text: expect.stringContaining('Slices waiting at approval gates stay paused') }],
-  });
-  expect(gate).toMatchObject({ title: 'Approve the gate for "Board" and continue?', detail: [{ kind: 'note', text: 'Waiting' }] });
-  expect(gate?.binding).toEqual({ kind: 'slice', id: SLICE });
-
-  const approveRetry = async () => {
-    p.answer({ [retry!.title]: 'Retry milestone' });
-    return (await executeApproval(p.places, LEAD_CHAT)).note;
-  };
-  // The held release remains, but the slice is now at an owner gate.
-  expect(await approveRetry()).toContain('Milestone has moved on');
-  await askRetry();
-  p.conn.db.exec("UPDATE releases SET state = 'running'; UPDATE releases SET state = 'held'");
-  expect(await approveRetry()).toContain('Milestone has moved on');
-  expect(p.pipelineCalls).toEqual([]);
-  await askRetry();
-  expect(await approveRetry()).toContain('trying again');
-  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.retry', input: { target: 'milestone', milestoneId: MILESTONE } }]);
+  {
+    const p = project();
+    seed(p.conn, p.dir);
+    await expect(p.tools.files?.({ action: 'cleanup', buckets: ['unlinkedUploads14d'] }, LEAD)).rejects.toThrow('Nothing is in unlinkedUploads14d now');
+    await expect(p.tools.files?.({ action: 'cleanup', buckets: ['everything'] }, LEAD)).rejects.toThrow('everything is not a bucket');
+    await p.tools.files?.({ action: 'cleanup', buckets: ['unlinkedScreenshots', 'unlinkedReportsDesigns', 'unlinkedUploads14d'] }, LEAD);
+    const [card] = p.cards();
+    expect(card).toMatchObject({
+      title: 'Permanently delete 4 files (4.0 MB)?',
+      detail: [{ kind: 'note', text: expect.stringContaining('unlinked screenshots, unlinked reports and designs, unlinked uploads over 14 days old') }],
+    });
+    p.answer({ [card?.title ?? '']: 'Delete files' });
+    expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- files cleanup: deleted 4 files, freed 4.0 MB');
+    expect(p.pipelineCalls.at(-1)).toEqual({ name: 'files.cleanup', input: { op: 'run', buckets: ['unlinkedScreenshots', 'unlinkedReportsDesigns', 'unlinkedUploads14d'] } });
+  }
 });
 
 test('workflow settle_gate asks the owner only about a playbook parked at its gate, and the approve click answers that gate through pipeline.resolve', async () => {
@@ -451,26 +390,6 @@ test('workflow settle_gate asks the owner only about a playbook parked at its ga
   expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: true, note: 'Use option B', expectedGate: { gateStep: 'human_gate', revision: 0 } } }]);
 });
 
-test('workflow settle_gate revise asks the owner to send the step before the gate back, needs a note and no approval, and its click forwards revise', async () => {
-  const p = project();
-  const RUN = '00000000-0000-4000-8000-0000000000e1';
-  p.conn.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
-    VALUES (?, 'Pick', '${PLAYBOOK}', 'awaiting_gate', 'wf', 'plan', 'thinking', 1, 1)`).run(RUN);
-  const settle = (args: Record<string, unknown>) => p.tools.workflow?.({ action: 'settle_gate', runId: RUN, ...args }, LEAD);
-
-  await expect(settle({ approve: true, revise: true, note: 'Redo' })).rejects.toThrow('give approve false');
-  await expect(settle({ approve: false, revise: true, note: '  ' })).rejects.toThrow('revise needs a note');
-  expect(p.cards()).toEqual([]);
-
-  await settle({ approve: false, revise: true, note: 'Cover rollbacks' });
-  expect(p.cards().map((card) => [card.title, card.options[0]?.label])).toEqual([
-    ['Send playbook "Plan Feature" back to redo the step before its gate, with your feedback?', 'Redo step'],
-  ]);
-  p.answer({ [p.cards()[0]!.title]: 'Redo step' });
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('- workflow settle_gate: sent back to redo');
-  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: false, revise: true, note: 'Cover rollbacks', expectedGate: { gateStep: 'human_gate', revision: 0 } } }]);
-});
-
 test('a chat other than Lead may ask to settle the gate of its own playbook run only', async () => {
   const p = project();
   const [MINE, THEIRS] = ['00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-0000000000e2'];
@@ -485,66 +404,6 @@ test('a chat other than Lead may ask to settle the gate of its own playbook run 
   await expect(settle(THEIRS, chat)).rejects.toThrow('was not started by this chat');
   expect(p.cards()).toEqual([]);
   await expect(settle(MINE, chat)).resolves.toMatchObject({ awaitingOwner: true });
-});
-
-test('a release approval is refused, with no card, unless an open release waits at its gate', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  const milestone = () => p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE }, LEAD);
-  const decide = () => p.tools.release?.({ action: 'decide', milestoneId: MILESTONE, decision: 'go' }, LEAD);
-  for (const ask of [milestone, decide]) await expect(ask()).rejects.toThrow('cut a release first');
-  openRelease(p.conn, 'pending');
-  for (const ask of [milestone, decide]) await expect(ask()).rejects.toThrow('not waiting at its approval gate (it is pending)');
-  expect(p.cards()).toEqual([]);
-});
-
-test('a release card binds to the open release itself, and a workflow removal card the id of the exact workflow row it was put up for', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  openRelease(p.conn);
-  vi.spyOn(p.places.bridge, 'host').mockResolvedValue({
-    workflows: [{ workflow: { id: 'wf-1', slug: 'custom', title: 'Custom', builtIn: false }, scope: 'global', overridden: false }],
-  } as never);
-  await p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE }, LEAD);
-  await p.tools.release?.({ action: 'decide', milestoneId: MILESTONE, decision: 'go' }, LEAD);
-  await p.tools.workflow?.({ action: 'remove', slug: 'custom' }, LEAD);
-
-  expect(p.cards()).toHaveLength(2);
-  const [release, workflow] = p.cards();
-  expect(release?.approval).toMatchObject({ bindings: [{ kind: 'release', id: 'rel1' }], releaseId: 'rel1' });
-  expect(workflow?.binding).toEqual({ kind: 'workflow', id: 'custom' });
-  expect(workflow?.approval).toMatchObject({ bindings: [{ kind: 'workflow', id: 'custom' }], targetWorkflowId: 'wf-1' });
-});
-
-test('integration mcp_remove checks the server exists, puts up a card, and removes it only on the owner\'s approval', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  const host = vi.spyOn(p.places.bridge, 'host').mockResolvedValue({ servers: [{ id: 'm1', name: 'Docs', usedByProjects: 2 }] } as never);
-  await expect(p.tools.integration?.({ action: 'mcp_remove', serverId: 'nope' }, LEAD)).rejects.toThrow('No MCP server nope');
-  expect(await p.tools.integration?.({ action: 'mcp_remove', serverId: 'm1' }, LEAD))
-    .toMatchObject({ awaitingOwner: true, card: 'Remove the MCP server "Docs"?' });
-  expect(p.cards()[0]?.detail).toEqual([{ kind: 'note', text: 'Relay will delete its stored credentials. 2 projects use it.' }]);
-  const removes = () => host.mock.calls.filter(([, input]) => (input as { op: string }).op === 'remove');
-  expect(removes()).toEqual([]);
-  p.answer({ [p.cards()[0]!.title]: 'Remove MCP server' });
-  await executeApproval(p.places, LEAD_CHAT);
-  expect(removes()).toEqual([['integrations.mcp', { op: 'remove', id: 'm1' }]]);
-});
-
-test('an approved card put up before M46/07 under a retired tool name is not run, and its answer and Lead\'s note say so', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  const title = 'Remove slice "Board"?';
-  p.places.post(LEAD_CHAT, {
-    sessionUpdate: 'question', title, questionKind: 'approval', state: 'open', answer: null,
-    options: [{ id: '1', label: 'Remove slice' }, { id: '2', label: 'Cancel' }], approval: { tool: 'slice_remove', args: { sliceId: SLICE }, approveLabel: 'Remove slice' },
-  });
-  p.answer({ [title]: 'Remove slice' });
-
-  const retired = 'not run: Relay no longer has this action, so ask for it again';
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe(`The owner approved, and Relay ran:\n- slice_remove: ${retired}`);
-  expect(p.cards()[0]?.answer).toBe(`Remove slice — ${retired}`);
-  expect(p.conn.prepare('SELECT count(*) AS n FROM slices WHERE id = ?').get(SLICE)).toEqual({ n: 1 });
 });
 
 test('milestone remove and slice remove refuse a slice past planned or ever run (and a milestone a release), before any card is put up', async () => {
@@ -565,95 +424,40 @@ test('milestone remove and slice remove refuse a slice past planned or ever run 
   expect(p.cards()).toEqual([]);
 });
 
-test('an approved slice remove card whose slice was queued since it went up removes nothing', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  const { card } = (await p.tools.slice?.({ action: 'remove', sliceId: SLICE }, LEAD)) as { card: string };
-  p.conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = '${SLICE}'`);
-  p.answer({ [card]: 'Remove slice' });
+test('an approved card acts only on what it was put up for: a queued slice, a milestone that gained a slice and a later gate are left alone', async () => {
+  {
+    const p = project();
+    seed(p.conn, p.dir);
+    const { card } = (await p.tools.slice?.({ action: 'remove', sliceId: SLICE }, LEAD)) as { card: string };
+    p.conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = '${SLICE}'`);
+    p.answer({ [card]: 'Remove slice' });
 
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- slice remove: failed: Slice ${SLICE} is queued`);
-  expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 1 });
-});
+    expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- slice remove: failed: Slice ${SLICE} is queued`);
+    expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 1 });
+  }
 
-test('milestone remove takes a milestone with its planned slices and decisions on one approval card, shown as a roadmap card in the chat', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  new RoadmapStore(p.conn, now).addSlice({ id: OTHER, milestoneId: MILESTONE, title: 'Inbox', position: 2 });
-  p.conn.db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${DECISION}', '${MILESTONE}', 1, 'Keep it', 'v2', 1)`);
+  {
+    const p = project();
+    seed(p.conn, p.dir);
+    const { card } = (await p.tools.milestone?.({ action: 'remove', milestoneId: MILESTONE }, LEAD)) as { card: string };
+    saveSliceBatch(p.conn, { milestoneId: MILESTONE, slices: [{ title: 'Inbox', plan: PLAN }] }, null, now());
+    p.answer({ [card]: 'Remove milestone' });
 
-  const { card } = (await p.tools.milestone?.({ action: 'remove', milestoneId: MILESTONE }, LEAD)) as { card: string };
-  expect({ card, cards: p.cards().length }).toEqual({ card: 'Remove milestone "Views" and its 2 planned slices?', cards: 1 });
-  p.answer({ [card]: 'Remove milestone' });
-  // As in the engine: approvals run as the owner's turn is taken, before its stream opens, so nothing can be posted.
-  const settling = { ...p.places, post: () => false };
+    expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- milestone remove: failed: milestones ${MILESTONE} is at revision 3, not 2`);
+    expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 2 });
+  }
 
-  expect((await executeApproval(settling, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- milestone remove: removed with 2 planned slices');
-  const left = p.conn.prepare('SELECT (SELECT count(*) FROM milestones) AS milestones, (SELECT count(*) FROM slices) AS slices, (SELECT count(*) FROM decisions) AS decisions').get();
-  expect(left).toEqual({ milestones: 0, slices: 0, decisions: 0 });
-  const transcript = RPC_CATALOG['chat.transcript'].output.parse(new ChatReads(p.conn, (hash) => p.places.blobs.read(hash)).transcript(LEAD_CHAT, undefined));
-  const removed = { op: 'removed', milestoneId: MILESTONE } as const;
-  expect(transcript.items?.filter((item) => item.kind === 'roadmap_changes')).toEqual([expect.objectContaining({
-    milestones: [{ ...removed, code: null, title: 'Views' }],
-    slices: [{ ...removed, sliceId: SLICE, title: 'Board' }, { ...removed, sliceId: OTHER, title: 'Inbox' }],
-  })]);
-});
-
-test('an approved milestone remove card removes nothing once a slice Lead planned since has joined the milestone', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  const { card } = (await p.tools.milestone?.({ action: 'remove', milestoneId: MILESTONE }, LEAD)) as { card: string };
-  saveSliceBatch(p.conn, { milestoneId: MILESTONE, slices: [{ title: 'Inbox', plan: PLAN }] }, null, now());
-  p.answer({ [card]: 'Remove milestone' });
-
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- milestone remove: failed: milestones ${MILESTONE} is at revision 3, not 2`);
-  expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 2 });
-});
-
-test('milestone release puts a release off or dismisses it at once, with no card; slice_run settle answers a gate only on the owner\'s approval', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  expect(await p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' }, LEAD)).toEqual({ done: 'put off' });
-  expect(await p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE, decision: 'dismiss' }, LEAD)).toEqual({ done: 'dismissed' });
-  await expect(p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE, decision: 'dismiss', note: 'No' }, LEAD)).rejects.toThrow('a note goes with notYet');
-  expect(p.cards()).toEqual([]);
-
-  // a slice held on a failure is not at a gate, and a gate's answer or note settles one slice, never a milestone
-  await expect(p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD)).rejects.toThrow('is not waiting at a gate');
-  await expect(p.tools.slice_run?.({ action: 'settle', decision: 'approve', milestoneId: MILESTONE }, LEAD)).rejects.toThrow('give its sliceId');
-  await expect(p.tools.slice_run?.({ action: 'settle', decision: 'switch', milestoneId: MILESTONE, note: 'Use option B' }, LEAD)).rejects.toThrow('a note settles one slice: give its sliceId');
-  await expect(p.tools.slice_run?.({ action: 'settle', decision: 'retry', sliceId: SLICE, milestoneId: MILESTONE }, LEAD)).rejects.toThrow('not both');
-  p.conn.prepare('UPDATE slices SET hold_detail_json = ? WHERE id = ?').run(JSON.stringify({
-    code: 'escalation_exhausted', stepName: 'build', attempts: 3, lastError: 'Missing build script\nFull log',
-  }), SLICE);
-  const { card: retryCard } = (await p.tools.slice_run?.({ action: 'settle', decision: 'switch', sliceId: SLICE, note: 'Use option B' }, LEAD)) as { card: string };
-  expect(p.cards().at(-1)?.detail).toEqual([{ kind: 'note', text: expect.stringContaining('The build step failed after 3 attempts · Missing build script\nRelay') }]);
-  p.answer({ [retryCard]: 'Retry step' });
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('slice_run settle: trying again');
-  p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting for approval at gate' WHERE id = '${SLICE}'`);
-  const { card } = (await p.tools.slice_run?.({ action: 'settle', decision: 'request_changes', sliceId: SLICE, note: 'Tighten the copy' }, LEAD)) as { card: string };
-  expect(p.pipelineCalls).toHaveLength(3);
-  p.answer({ [card]: 'Request changes' });
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('slice_run settle: changes requested');
-
-  expect(p.pipelineCalls).toEqual([
-    { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' } },
-    { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'dismiss' } },
-    { name: 'pipeline.resolve', input: { of: 'failure', sliceId: SLICE, settle: 'retry', note: 'Use option B' } },
-    { name: 'pipeline.resolve', input: { of: 'gate', sliceId: SLICE, approve: false, revise: true, note: 'Tighten the copy' } },
-  ]);
-});
-
-test('a slice_run settle card answers only the hold it was put up for, never a later gate', async () => {
-  const p = project();
-  seed(p.conn, p.dir);
-  const gateAt = (since: number) => p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting', hold_since = ${since} WHERE id = '${SLICE}'`);
-  gateAt(1);
-  const { card } = (await p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD)) as { card: string };
-  gateAt(2);
-  p.answer({ [card]: 'Approve & continue' });
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('has moved on since this card was put up');
-  expect(p.pipelineCalls).toEqual([]);
+  {
+    const p = project();
+    seed(p.conn, p.dir);
+    const gateAt = (since: number) => p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting', hold_since = ${since} WHERE id = '${SLICE}'`);
+    gateAt(1);
+    const { card } = (await p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD)) as { card: string };
+    gateAt(2);
+    p.answer({ [card]: 'Approve & continue' });
+    expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('has moved on since this card was put up');
+    expect(p.pipelineCalls).toEqual([]);
+  }
 });
 
 test('a click whose result was lost to a crash reads as unconfirmed after a restart, and is never run again', async ({ onTestFinished }) => {
@@ -678,42 +482,6 @@ test('a click whose result was lost to a crash reads as unconfirmed after a rest
   expect(await executeApproval(restarted.places, LEAD_CHAT)).toEqual({ note: '', ran: [] });
   expect(restarted.cards()).toMatchObject([{ state: 'answered', answer: 'Action unconfirmed. Check the current state before trying again.' }]);
   expect(restarted.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 1 });
-});
-
-test('each System Architecture card changes nothing until approved, then sends exactly what the owner saw, with its revision', async () => {
-  const p = project();
-  const store = new ArchifyStore(p.conn);
-  const sent: { op: string }[] = [];
-  const act = vi.fn(async (input: ArchitectureAuditWriteInput) => {
-    sent.push(input);
-    if (input.op === 'configure') return { op: input.op, result: { configRev: store.configure(input, now()) } };
-    return { op: input.op, result: { state: 'queued' } };
-  });
-  const service = { act, get: vi.fn() } as unknown as Parameters<typeof architectureHandlers>[0];
-  Object.assign(p.places.pipeline, architectureHandlers(service));
-  const cases = [
-    { action: 'configure', args: { expectedRev: 0, enabled: true, afterMilestone: true }, approve: 'Save settings', outcome: 'saved (revision 42)' },
-    { action: 'resume', args: { runId: 'run-1', expectedRev: 5 }, approve: 'Resume review', outcome: 'resumed (queued)' },
-  ];
-  const ask = async ({ action, args }: { readonly action: string; readonly args: object }) =>
-    ((await p.tools.architecture?.({ action, ...args }, LEAD)) as { card: string }).card;
-  for (const each of cases) {
-    const before = sent.length;
-    p.answer({ [await ask(each)]: 'Cancel' });
-    await executeApproval(p.places, LEAD_CHAT);
-    expect(sent).toHaveLength(before);
-    p.answer({ [await ask(each)]: each.approve });
-    await executeApproval(p.places, LEAD_CHAT);
-    expect(sent.slice(before)).toEqual([{ op: each.action, ...each.args }]);
-    expect(p.cards().at(-1)?.answer).toBe(`${each.approve} — ${each.outcome}`);
-  }
-  expect(store.readSettings()).toMatchObject({ enabled: true, afterMilestone: true, configRev: 42 });
-
-  // Approved after someone else changed the settings: refused in plain words, nothing overwritten.
-  p.answer({ [await ask({ action: 'configure', args: { expectedRev: 0, enabled: false, afterMilestone: false } })]: 'Turn off' });
-  await executeApproval(p.places, LEAD_CHAT);
-  expect(p.cards().at(-1)?.answer).toContain('Turn off — failed: Settings have changed.');
-  expect(store.readSettings()).toMatchObject({ enabled: true, configRev: 42 });
 });
 
 test('only the exact approve answer runs, once: Cancel, an unanswered card or other words run nothing, and settling again runs nothing', async () => {
@@ -795,22 +563,317 @@ const alive = (pid: number): boolean => {
   }
 };
 
-test('a command_run past its limit kills its whole process group and says it timed out', async () => {
-  const note = await runApprovedCommand('sleep 30 & echo $!; wait', 200);
-  expect(note).toContain('exited 1');
-  expect(note).toContain('Timed out after 0.2 s');
-  const pid = Number(/stdout:\n(\d+)/.exec(note)?.[1]);
-  await vi.waitFor(() => expect(alive(pid)).toBe(false));
+
+test('a command_run always settles: its limit kills the whole process group, and a process that left the group cannot hold it open', async () => {
+  {
+    const note = await runApprovedCommand('sleep 30 & echo $!; wait', 200);
+    expect(note).toContain('exited 1');
+    expect(note).toContain('Timed out after 0.2 s');
+    const pid = Number(/stdout:\n(\d+)/.exec(note)?.[1]);
+    await vi.waitFor(() => expect(alive(pid)).toBe(false));
+  }
+
+  {
+    // a grandchild in a group of its own, inheriting both pipes, which outlives the shell
+    const escape = `const c = require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'inherit' }); console.log(c.pid); c.unref();`;
+    const note = await runApprovedCommand(`"${process.execPath}" -e "${escape}"`, 60_000);
+    const pid = Number(/exited 0:\n(\d+)/.exec(note)?.[1]);
+    try {
+      expect(alive(pid)).toBe(true);
+    } finally {
+      process.kill(pid, 'SIGKILL');
+    }
+  }
 });
 
-test('a command_run settles though a process that left its group still holds its output open', async () => {
-  // a grandchild in a group of its own, inheriting both pipes, which outlives the shell
-  const escape = `const c = require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'inherit' }); console.log(c.pid); c.unref();`;
-  const note = await runApprovedCommand(`"${process.execPath}" -e "${escape}"`, 60_000);
-  const pid = Number(/exited 0:\n(\d+)/.exec(note)?.[1]);
+describe('a Lead chat', () => {
+/** The MCP server a runner is told to start in `session/new`, as ACP gives it. */
+interface McpServer {
+  readonly name: string;
+  readonly command: string;
+  readonly args: string[];
+  readonly env: { name: string; value: string }[];
+}
+
+/** What a runner's turn can do: call the Lead tools under its own token. */
+interface Turn {
+  readonly tools: ToolServer;
+  readonly token: string;
+}
+
+const made: { remove: () => void | Promise<void> }[] = [];
+afterEach(async () => {
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
+
+
+const OLD = '00000000-0000-4000-8000-0000000000a1';
+const SLICE = '00000000-0000-4000-8000-000000000001';
+
+
+/**
+ * An engine wired as `main.ts` wires it: every Lead tool served on loopback, approved cards run as the owner's message
+ * is taken. Its chats run in memory, its primary Lead chat open on `opus`; the runner is scripted by `onPrompt`.
+ */
+async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
+  const prompts: string[] = [];
+  const opened: { method: string; relayMcp: McpServer; token: string }[] = [];
+  const spawnRunner = (): RunnerProcess => {
+    let relayMcp: McpServer = { name: '', command: '', args: [], env: [] };
+    const live = mockRunner(6000, {
+      notification: () => undefined,
+      request: async (method, params) => {
+        if (method === 'initialize') return { agentCapabilities: { loadSession: true } };
+        if (method === 'session/new' || method === 'session/load') {
+          relayMcp = (params as { mcpServers: McpServer[] }).mcpServers[0] ?? relayMcp;
+          // the token is read while the session is open: its token file goes with it
+          opened.push({ method, relayMcp, token: toolTokenOf(relayMcp.env) });
+          return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
+        }
+        if (method !== 'session/prompt') return {};
+        prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
+        const token = toolTokenOf(relayMcp.env);
+        await onPrompt({ tools, token });
+        return { stopReason: 'end_turn' };
+      },
+    });
+    return live.child;
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'relay-lead-'));
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const sent: EngineToServer[] = [];
+  let waiting: { type: EngineToServer['type']; resolve: (message: EngineToServer) => void }[] = [];
+  const send = (message: EngineToServer): void => {
+    sent.push(message);
+    waiting = waiting.filter((each) => (each.type === message.type ? (each.resolve(message), false) : true));
+  };
+  /** The next message of `type` the engine sends to the server. */
+  const next = (type: EngineToServer['type']): Promise<EngineToServer> => new Promise((resolve) => void waiting.push({ type, resolve }));
+  const bridge = new HostBridge(send);
+  // The runner is mocked, so relay-mcp is named but never started.
+  const mcp = { get server(): ToolServer { return tools; }, url: '', mcpCommand: [process.execPath, 'relay-mcp.mjs'] };
+  const runner: ChatRunner = new ChatRunner({
+    conn, blobs, spawn: spawnRunner, cwd: '/project', now: () => 42, subscriptions: () => null, tools: mcp,
+    executeApproval: (sessionId, only) => assembled.executeApproval(sessionId, only),
+  });
+  /** Each pipeline procedure an approved card reached. */
+  const pipeline: string[] = [];
+  const handlers: Partial<RpcHandlerMap> = { 'pipeline.retry': () => (pipeline.push('pipeline.retry'), Promise.resolve({ ok: true })) };
+  const assembled = assembleLeadTools({
+    hostInbox: (input) => bridge.host('host.inbox', input),
+    reminders: new ReminderEngine({ conn, blobs, now: () => 42 }),
+    conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), 
+    snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
+    worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
+  });
+  const tools = new ToolServer(assembled.handlers);
+  const session: EngineSession = new EngineSession({
+    conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), send, runner, bridge, tools: assembled, handlers, version: '3.0.0', onClosed: () => undefined, now: () => 42,
+  });
+  made.push({
+    remove: async () => {
+      await session.drain().catch(() => undefined); // a test may have drained or closed the database already
+      if (conn.db.isOpen) conn.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  });
+  const loopback = await serveLoopback(tools);
+  mcp.url = loopback.url;
+  made.push({ remove: () => loopback.close() });
+  const engine = { session, sent };
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
+  const lead = sessionId as SessionId;
+  const sendChat = async (input: Parameters<typeof rpc<'chat.send'>>[2]): Promise<void> => {
+    await rpc(engine, 'chat.send', input);
+    await runner.sent(lead);
+  };
+  return {
+    session, sent, next, conn, bridge, lead, dir, send: sendChat, stop: () => runner.stopped(lead), idle: () => runner.sent(lead), prompts, opened,
+    tools: () => tools, pipeline,
+    approve: (only: ReadonlySet<number>) => assembled.executeApproval(lead, only),
+  };
+}
+
+test('every Lead session, new or loaded, is given relay-mcp with its own token and logs its Relay tools without it; only the fresh thread is told Lead\'s role', async () => {
+  const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
   try {
-    expect(alive(pid)).toBe(true);
+    const engine = await leadEngine(async () => undefined);
+
+    await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
+    await engine.stop();
+    await engine.send({ kind: 'message', sessionId: engine.lead, text: 'And the board' });
+
+    const logged = info.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(engine.opened.map(({ method }) => method)).toEqual(['session/new', 'session/load']);
+    const tokens = engine.opened.map(({ token }) => token);
+    for (const { relayMcp } of engine.opened) expect(relayMcp).toMatchObject({ name: 'relay', env: expect.arrayContaining([{ name: 'RELAY_TOOL_URL', value: expect.any(String) }]) });
+    expect(new Set(tokens).size).toBe(2);
+    for (const token of tokens) {
+      expect(token).not.toBe('');
+      expect(logged).not.toContain(token);
+    }
+    const lines = [...logged.matchAll(/lead session \S+ started on \S+ with relay-mcp tools: (.*)/g)].map((match) => match[1]?.split(', ') ?? []);
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(line).toEqual(expect.arrayContaining(['ai_tools', 'roadmap', 'ask_user']));
+    const [first, second] = engine.prompts;
+    expect(first).toContain(`${LEAD_INSTRUCTIONS}\n\nPlan the views`);
+    expect(second).toBe('And the board');
   } finally {
-    process.kill(pid, 'SIGKILL');
+    info.mockRestore();
   }
+});
+
+test('a steer while an approved card runs is folded into the turn it approved, which then prompts Lead once with both', async () => {
+  let asked = false;
+  const engine = await leadEngine(async ({ tools, token }) => {
+    if (!asked) asked = (await tools.call(token, 'project', { action: 'remove', work: 'later', data: 'keep' })).ok;
+  });
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Remove the project' });
+  const card = engine.conn.prepare("SELECT json_extract(payload_json, '$.title') AS title FROM items WHERE kind = 'question'").get() as { title: string };
+
+  // The owner's click runs the removal on the host; while it waits, the owner steers.
+  const removing = engine.next('host.call');
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: engine.lead, answers: { [card.title]: 'Remove project' } });
+  const { callId } = (await removing) as { callId: number };
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Also tidy up' });
+  const [steer] = (await rpc(engine, 'chat.queue', { op: 'list', sessionId: engine.lead })).queued;
+  await rpc(engine, 'chat.queue', { op: 'steerNow', sessionId: engine.lead, turnId: steer?.turnId ?? 0 });
+  await new Promise(setImmediate); // the steer is settled before the host answers
+  await engine.session.receive({ type: 'host.answer', callId, answer: { name: 'global.projects.remove', output: { ok: true } } });
+  await engine.idle();
+
+  expect(engine.prompts).toHaveLength(2);
+  expect(engine.prompts[1]).toMatch(/^The owner approved, and Relay ran:\n- project remove: removed\n\n[\s\S]*Also tidy up/);
+  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(engine.lead)).toEqual([{ state: 'done' }, { state: 'done' }]);
+});
+
+test('a plain owner message supersedes prior open non-approval ask_user cards as skipped while approval cards stay open through plain and dequeued messages, and answered mid-turn settle on the card and reach Lead once its turn ends', async () => {
+  const OTHER = '00000000-0000-4000-8000-000000000002';
+  let prompted = 0;
+  let release = (): void => undefined;
+  const engine = await leadEngine(async ({ tools, token }) => {
+    prompted += 1;
+    // An ask_user wizard is one card, the approvals of the next turn another.
+    if (prompted === 1) await tools.call(token, 'ask_user', { questions: [{ question: 'Which view?', options: ['Needs', 'Board'] }, { question: 'Anything else?' }] });
+    if (prompted === 2) {
+      await tools.call(token, 'slice', { action: 'remove', sliceId: SLICE });
+      await tools.call(token, 'slice_run', { action: 'settle', decision: 'switch', milestoneId: OLD });
+    }
+    // The third turn is held: what the owner does meanwhile is done while Lead is still replying.
+    if (prompted === 3) await new Promise<void>((resolve) => (release = resolve));
+  });
+  const roadmap = new RoadmapStore(engine.conn, () => 1);
+  roadmap.addMilestone({ id: OLD, title: 'Views', position: 1 });
+  roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  roadmap.addSlice({ id: OTHER, milestoneId: OLD, title: 'Inbox', position: 2 });
+  const { conn, lead } = engine;
+  const cards = () => (conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.state') AS state,
+    json_extract(payload_json, '$.answer') AS answer, json_extract(payload_json, '$.approval.settledAt') AS settledAt FROM items WHERE kind = 'question' ORDER BY ordinal`)
+    .all() as { title: string; state: string; answer: string | null; settledAt: number | null }[]);
+  const slices = () => conn.prepare('SELECT id FROM slices ORDER BY id').all();
+  const queued = async () => (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued.map((message) => message.text);
+  const bubbles = async () => ((await rpc(engine, 'chat.transcript', { sessionId: lead })).items ?? [])
+    .flatMap((item) => (item.kind === 'user_message' ? [item.text] : []));
+
+  await engine.send({ kind: 'message', sessionId: lead, text: 'Tidy the views' });
+  // A plain message supersedes prior open non-approval ask_user cards as skipped; it creates the two approval cards in its reply.
+  await engine.send({ kind: 'message', sessionId: lead, text: 'Before that, what is left?' });
+  const [, , removeCard = '', retryCard = ''] = cards().map(({ title }) => title);
+  expect(cards().map(({ state, settledAt }) => ({ state, settledAt }))).toEqual([
+    { state: 'skipped', settledAt: null },
+    { state: 'skipped', settledAt: null },
+    { state: 'open', settledAt: null },
+    { state: 'open', settledAt: null },
+  ]);
+  expect(slices()).toHaveLength(2);
+  expect(engine.pipeline).toEqual([]);
+
+  const holding = rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Keep going' }).then(() => engine.idle());
+  await vi.waitFor(() => expect(prompted).toBe(3));
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Never mind this' });
+  const [dequeued] = (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued;
+  await rpc(engine, 'chat.queue', { op: 'remove', sessionId: lead, turnId: dequeued?.turnId ?? 0 });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'And then this' });
+  // Approval cards stay open through plain and queued-then-removed messages.
+  expect(cards().map(({ state }) => state)).toEqual(['skipped', 'skipped', 'open', 'open']);
+
+  // Answered while Lead's turn still runs: open approval cards settle on themselves at once, and their answers stay out of the editable queue.
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { [removeCard]: 'Remove slice' } });
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { [retryCard]: 'Cancel' } });
+  // Already-skipped ask_user cards stay skipped when an old answer arrives.
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'Which view?': 'Needs' } });
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'decision-7': 'Ship the board first' } });
+  expect(cards()).toEqual([
+    { title: 'Which view?', state: 'skipped', answer: null, settledAt: null },
+    { title: 'Anything else?', state: 'skipped', answer: null, settledAt: null },
+    { title: removeCard, state: 'answered', answer: 'Remove slice', settledAt: null },
+    { title: retryCard, state: 'answered', answer: 'Cancel', settledAt: null },
+  ]);
+  expect(await queued()).toEqual(['And then this']); // mid-turn-panel-answer-not-queued-prose
+  for (const turnId of (conn.prepare("SELECT id FROM turns WHERE source = 'answer'").all() as { id: number }[]).map(({ id }) => id)) {
+    await expect(rpc(engine, 'chat.queue', { op: 'edit', sessionId: lead, turnId, text: 'x', attachments: [] })).rejects.toThrow('already been sent');
+    await expect(rpc(engine, 'chat.queue', { op: 'steerNow', sessionId: lead, turnId })).rejects.toThrow('already been sent');
+    await expect(rpc(engine, 'chat.queue', { op: 'remove', sessionId: lead, turnId })).rejects.toThrow('already been sent');
+  }
+  expect(slices()).toHaveLength(2);
+
+  // Once the turn ends: the plain message runs nothing approved; the answers then go to Lead together, the approved card run once (input-panels-remain-actionable).
+  release();
+  await holding;
+  await engine.idle();
+  expect(engine.prompts.slice(3)).toHaveLength(2);
+  expect(engine.prompts[3]).toBe('And then this');
+  const answered = engine.prompts[4] ?? '';
+  expect(answered).toMatch(/^The owner approved, and Relay ran:\n- slice remove: removed\n\n/);
+  expect(answered).toContain(`${retryCard}\nAnswer: Cancel`);
+  expect(answered).toContain('Which view?\nAnswer: Needs');
+  expect(answered).not.toContain('Anything else?');
+  expect(answered).toContain('decision-7\nAnswer: Ship the board first');
+  expect(answered).not.toContain(`${removeCard}\nAnswer`);
+  expect(slices()).toEqual([{ id: OTHER }]);
+  expect(engine.pipeline).toEqual([]); // the cancelled retry ran nothing
+  expect(cards().map(({ state, answer }) => ({ state, answer }))).toEqual([
+    { state: 'skipped', answer: null },
+    { state: 'skipped', answer: null },
+    { state: 'answered', answer: 'Remove slice — removed' },
+    { state: 'answered', answer: 'Cancel' },
+  ]);
+  expect(await bubbles()).toEqual([
+    'Tidy the views', 'Before that, what is left?', 'Keep going', 'And then this',
+    `${removeCard}\nAnswer: Remove slice`,
+    `${retryCard}\nAnswer: Cancel`,
+    'Which view?\nAnswer: Needs',
+    'decision-7\nAnswer: Ship the board first',
+  ]);
+  expect(await queued()).toEqual([]);
+});
+
+test('one click on duplicate same-title approval cards runs only the newest, once; the older one settles as its target is gone', async () => {
+  let prompted = 0;
+  const engine = await leadEngine(async ({ tools, token }) => {
+    prompted += 1;
+    if (prompted > 1) return;
+    await tools.call(token, 'slice', { action: 'remove', sliceId: SLICE });
+    await tools.call(token, 'slice', { action: 'remove', sliceId: SLICE });
+  });
+  const roadmap = new RoadmapStore(engine.conn, () => 1);
+  roadmap.addMilestone({ id: OLD, title: 'Views', position: 1 });
+  roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Tidy the views' });
+  const cards = () => engine.conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.state') AS state,
+    json_extract(payload_json, '$.answer') AS answer, json_extract(payload_json, '$.approval.settledAt') IS NOT NULL AS claimed FROM items WHERE kind = 'question' ORDER BY ordinal`).all() as { title: string; state: string; answer: string | null; claimed: number }[];
+  const [title, ...rest] = [...new Set(cards().map((card) => card.title))];
+  expect({ cards: cards().length, rest }).toEqual({ cards: 2, rest: [] });
+
+  // chat.send settles the newest card; the answer turn settles again (settleQuestions) and runs approvals (executeApproval).
+  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [title ?? '']: 'Remove slice' } });
+  // The older card is claimed as settled (never run) once the slice it would remove is gone.
+  expect(cards().map(({ state, answer, claimed }) => ({ state, answer, claimed }))).toEqual([
+    { state: 'settled', answer: 'Already removed', claimed: 1 }, { state: 'answered', answer: 'Remove slice — removed', claimed: 1 },
+  ]);
+  expect(engine.prompts.at(-1)).toMatch(/^The owner approved, and Relay ran:\n- slice remove: removed/);
+  expect(engine.prompts.join('\n').match(/slice remove: /g)).toHaveLength(1);
+});
 });

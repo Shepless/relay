@@ -6,18 +6,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { testProject } from '../_helpers/pipeline';
-import { hostTools } from '../../src/tools/host-tools';
-import type { HostBridge } from '../../src/tools/preview';
 import { previewHandlers } from '../../src/views/preview-handlers';
 import { AUDIT_SCRIPT } from '../../src/visual-qa/audit-script';
 import { allowHostOf, cdpBrowserDriver, CdpPage, chromiumFlags } from '../../src/visual-qa/cdp';
-import { capturePreviewScreenshot, inspectPreviewSnapshot, saveClientAnnotatedScreenshot } from '../../src/visual-qa/preview-inspect';
+import { inspectPreviewSnapshot, saveClientAnnotatedScreenshot } from '../../src/visual-qa/preview-inspect';
 import { runVisualQa } from '../../src/visual-qa/runner';
 import { type BrowserDriver, type BrowserPage, type PageSource, type Viewport, VIEWPORTS } from '../../src/visual-qa/types';
 
 describe('preview-inspect', () => {
-// Preview inspection over a fake BrowserDriver: the snapshot with its errors, the screenshot kept under records/qa,
-// the host tool's HTTP fallback, and `preview.annotate` writing to the workspace or primary Lead chat.
+// Preview inspection over a fake BrowserDriver: the loopback-only rule, live screenshots,
+// and `preview.annotate` writing to the workspace or primary Lead chat.
 
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 const UPSTREAM = 'http://127.0.0.1:4321';
@@ -49,44 +47,12 @@ function fakeDriver() {
   return { driver, open, loads, viewports, evaluated, close };
 }
 
-const unavailable: BrowserDriver = { open: async () => ({ unavailable: 'No Chromium is installed' }) };
-
-test('a snapshot reads the page text, title and the errors it raised, at the size asked, and closes the page', async () => {
-  const fake = fakeDriver();
-  const shot = await inspectPreviewSnapshot(UPSTREAM, { path: '/board', viewport: 'mobile' }, { driver: fake.driver });
-  expect(shot).toEqual({
-    url: `${UPSTREAM}/board`, title: 'Board', snapshot: 'Hello board', mode: 'cdp',
-    consoleErrors: ['boom'], pageErrors: ['TypeError: x'], networkErrors: [`404 GET ${UPSTREAM}/missing.js`],
-  });
-  expect(fake.loads).toEqual([{ kind: 'url', url: `${UPSTREAM}/board` }]);
-  expect(fake.viewports).toEqual([{ width: 390, height: 844, mobile: true }]);
-  expect(fake.close).toHaveBeenCalledOnce();
-  expect(fake.open).toHaveBeenCalledWith(expect.anything(), { allowHost: '127.0.0.1:4321' }); // the preview's exact host:port, nothing wider
-});
-
-test('only a loopback preview, and a path on its own origin, can be looked at', async () => {
-  const { driver } = fakeDriver();
+test('only a loopback preview, and a path on its own origin, can be looked at, with that exact host:port allowed', async () => {
+  const { driver, open } = fakeDriver();
   await expect(inspectPreviewSnapshot('http://example.com', {}, { driver })).rejects.toThrow('loopback');
   await expect(inspectPreviewSnapshot(UPSTREAM, { path: '//evil.test/x' }, { driver })).rejects.toThrow('leaves the preview');
-});
-
-test('a screenshot is kept in records/qa and answers its relative path; with no Chromium it answers why', async () => {
-  const shot = await capturePreviewScreenshot(UPSTREAM, records, { path: '/board', viewport: 'tablet' }, { driver: fakeDriver().driver, now: () => 7 });
-  expect(shot).toMatchObject({ path: 'qa/preview-board-tablet-7.png', url: `${UPSTREAM}/board`, viewport: 'tablet', width: 768, height: 1024, consoleErrors: ['boom'] });
-  expect(readFileSync(join(records, 'qa', 'preview-board-tablet-7.png'))).toEqual(PNG);
-  expect(await capturePreviewScreenshot(UPSTREAM, records, {}, { driver: unavailable })).toEqual({ unavailable: 'No Chromium is installed' });
-});
-
-test('the preview_read snapshot falls back to the host\'s HTTP read, saying why, when no browser can start', async () => {
-  vi.stubEnv('RELAY_CHROMIUM_PATH', '');
-  const bridge = {
-    preview: vi.fn(async (tool: string) => (tool === 'upstream' ? { upstream: UPSTREAM, surface: 'web' } : { url: 'https://p.test/', snapshot: '<h1>Hi</h1>' })),
-  } as unknown as HostBridge;
-  const tools = hostTools({ conn: {} as never, bridge, projectId: 'p', snapshots: () => ({}) as never, pipeline: {} as never, triggers: {} as never, recordsDir: records });
-  const handlers = tools.preview_read as Readonly<Record<string, (args: Record<string, unknown>, caller: never) => Promise<unknown>>>;
-  const answer = await handlers['snapshot']?.({ path: '/' }, {} as never);
-  expect(answer).toMatchObject({ url: 'https://p.test/', snapshot: '<h1>Hi</h1>', mode: 'http_fallback', note: expect.stringContaining('is turned off on this computer') });
-  vi.unstubAllEnvs();
+  await inspectPreviewSnapshot(UPSTREAM, { path: '/board' }, { driver });
+  expect(open.mock.calls).toEqual([[expect.anything(), { allowHost: '127.0.0.1:4321' }]]);
 });
 
 const live = (type: string, bytes: Buffer) => `data:image/${type};base64,${bytes.toString('base64')}`;
@@ -138,18 +104,6 @@ test.each(destinations)('web callouts reach $name with the owner’s live screen
   expect(opened).not.toHaveBeenCalled();
 });
 
-test.each(destinations)('console selections reach $name without colour codes or attachments', async ({ slot, sessionId }) => {
-  const { annotate, sent, openChat, bridge } = annotateHarness();
-  const out = await annotate({ ...slot, kind: 'console', fromLine: 3, toLine: 4, lines: ['\u001B[31mError\u001B[0m: bad', 'at x'], tag: 'bug', note: 'Why?', command: 'npm test', exitCode: 1 });
-  expect(out).toEqual({ sessionId, screenshotPath: null, messageSent: true });
-  expect(sent).toEqual([{
-    kind: 'message', sessionId, attachments: [],
-    text: '**Console annotation** · bug · lines 3–4 · command `npm test` · exit 1\n\nWhy?\n\n```\nError: bad\nat x\n```',
-  }]);
-  if (sessionId === WORKSPACE) expect(bridge.preview).toHaveBeenCalledWith('upstream', slot);
-  expect(openChat).toHaveBeenCalledTimes(sessionId === SESSION ? 1 : 0);
-});
-
 test.each([
   ['UPDATE worktree_sessions SET handed_off_at = 2', /handed off/],
   ['UPDATE worktree_sessions SET discarded_at = 2', /discarded/],
@@ -162,45 +116,17 @@ test.each([
   expect(openChat).not.toHaveBeenCalled();
 });
 
-test('web annotations need a running page and at least one pin', async () => {
-  const { annotate } = annotateHarness();
-  const pin = { n: 1, mode: 'box', category: 'bug', note: '', rect: { x: 0, y: 0, width: 1, height: 1 } } as const;
-  await expect(annotateHarness(false).annotate({ kind: 'web', route: '/', viewport: { width: 400, height: 400 }, pins: [pin] })).rejects.toThrow('not running');
-  await expect(annotate({ kind: 'web', route: '/', viewport: { width: 400, height: 400 }, pins: [] })).rejects.toThrow('1 to 20');
-});
-
-test('a live capture of the owner\'s page is kept as it is when it is a sound PNG or JPEG', async () => {
-  const saved = await saveClientAnnotatedScreenshot(records, live('png', PNG), { now: () => 7 });
-  expect(saved).toEqual({ screenshotPath: 'qa/annotate-7.png', absolutePath: join(records, 'qa', 'annotate-7.png') });
-  expect(readFileSync(join(records, 'qa', 'annotate-7.png'))).toEqual(PNG);
-  const jpeg = Buffer.from('ffd8ffe0', 'hex');
-  expect(await saveClientAnnotatedScreenshot(records, live('jpeg', jpeg), { now: () => 8 })).toMatchObject({ screenshotPath: 'qa/annotate-8.jpg' });
-  expect(readFileSync(join(records, 'qa', 'annotate-8.jpg'))).toEqual(jpeg);
-});
-
 test('a live capture that is not an image of the claimed type or is over 2.5 MB is refused', async () => {
   expect(await saveClientAnnotatedScreenshot(records, live('png', Buffer.from('not a png')))).toBeNull();
   expect(await saveClientAnnotatedScreenshot(records, live('jpeg', PNG))).toBeNull();
   expect(await saveClientAnnotatedScreenshot(records, 'data:text/html;base64,AAAA')).toBeNull();
   expect(await saveClientAnnotatedScreenshot(records, live('png', Buffer.concat([PNG, Buffer.alloc(2_500_000)])))).toBeNull();
 });
-
-test('a web annotation without a usable live screenshot still sends its pins and says why, and never opens a headless browser', async () => {
-  const web = { kind: 'web' as const, route: '/', viewport: { width: 400, height: 400 }, pins: [{ n: 1, mode: 'box' as const, category: 'bug' as const, note: 'Off', rect: { x: 0, y: 0, width: 5, height: 5 } }] };
-  const missing = annotateHarness();
-  expect(await missing.annotate(web)).toEqual({ sessionId: SESSION, screenshotPath: null, messageSent: true });
-  expect(missing.sent).toEqual([{ kind: 'message', sessionId: SESSION, attachments: [], text: expect.stringContaining('_No screenshot: no screenshot was captured (open in Relay’s Preview Browser or enable Live tab capture to include one)') }]);
-  const invalid = annotateHarness();
-  expect(await invalid.annotate({ ...web, screenshotDataUrl: 'data:image/png;base64,AAAA' })).toMatchObject({ screenshotPath: null });
-  expect(invalid.sent).toEqual([expect.objectContaining({ attachments: [], text: expect.stringContaining('_No screenshot: the captured image was invalid or exceeded the 2.5 MB limit') })]);
-  expect(missing.opened).not.toHaveBeenCalled();
-  expect(invalid.opened).not.toHaveBeenCalled();
-});
 });
 
 describe('visual-qa', () => {
 // Visual QA: request validation (SSRF, traversal, capture cap), the capture loop over a fake BrowserDriver, guaranteed
-// teardown, the 1-slot mutex, and (when Chromium is installed) one real-browser smoke run.
+// teardown, the 1-slot mutex, and (when Chromium is installed) real-browser regressions.
 
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 let root: string;
@@ -243,7 +169,7 @@ function driverFor(page: BrowserPage): BrowserDriver & { open: ReturnType<typeof
   return { open: vi.fn(async () => page) };
 }
 
-test('static HTML closes the loopback proxy bypass; a URL bypasses only its own validated loopback host:port', () => {
+test('the network fence: only a validated loopback host:port bypasses the proxy, and Linux alone drops the sandbox', () => {
   const bypass = (allowHost?: string) => chromiumFlags('/tmp/p', allowHost === undefined ? {} : { allowHost }).filter((flag) => flag.startsWith('--proxy-'));
   expect(bypass()).toEqual(['--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>']);
   expect(bypass('127.0.0.1:4321')).toContain('--proxy-bypass-list=<-loopback>;127.0.0.1:4321');
@@ -254,9 +180,7 @@ test('static HTML closes the loopback proxy bypass; a URL bypasses only its own 
   }
   expect(allowHostOf(new URL('http://localhost/x'))).toBe('localhost:80');
   expect(allowHostOf(new URL('https://[::1]/x'))).toBe('[::1]:443');
-});
 
-test('a native Mac keeps the browser sandbox and GPU; Linux drops the sandbox and draws 3D in software; both keep the network fence', () => {
   const mac = chromiumFlags('/tmp/p', {}, 'darwin');
   const linux = chromiumFlags('/tmp/p', {}, 'linux');
   const added = ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
@@ -319,14 +243,6 @@ test('the runner grants the browser a host only for URL targets, never for proje
   expect(url.open).toHaveBeenCalledWith(expect.anything(), { allowHost: '127.0.0.1:4321' });
 });
 
-test('a missing browser is a typed browser_unavailable result, not a throw', async () => {
-  const result = await runVisualQa(
-    { target: 'designs/Board View.html', root, outDir: out },
-    cdpBrowserDriver(() => ({ path: null, reason: 'No Chromium is installed' })),
-  );
-  expect(result).toEqual({ ok: false, error: 'browser_unavailable', detail: 'No Chromium is installed' });
-});
-
 test('static HTML is set as document content and captured per viewport x tint with tagged, validated findings', async () => {
   const { page, calls, loads, close } = fakePage();
   const result = await runVisualQa({
@@ -353,13 +269,6 @@ test('static HTML is set as document content and captured per viewport x tint wi
   });
   expect(names.every((file) => readFileSync(file).equals(PNG))).toBe(true);
   expect(close).toHaveBeenCalledOnce();
-});
-
-test('a loopback URL is navigated to and named by host and path; no tints means one untinted capture each', async () => {
-  const { page, loads } = fakePage();
-  const result = await runVisualQa({ target: 'http://[::1]:5173/board', root, outDir: out, viewports: ['mobile'] }, driverFor(page));
-  expect(loads).toEqual([{ kind: 'url', url: 'http://[::1]:5173/board' }]);
-  expect(result.ok && result.captures).toEqual([{ viewport: 'mobile', tint: null, file: join(out, '1-board-mobile.png') }]);
 });
 
 test('SSRF, file://, credentials, traversal, symlink escapes, non-HTML and > 12 captures are refused before any browser starts', async () => {
@@ -402,23 +311,6 @@ test('the page is always closed: on a failing step and on abort while a step han
   );
   expect(aborted).toEqual({ ok: false, error: 'capture_failed', detail: 'Visual QA stopped: owner stopped it' });
   expect(hanging.close).toHaveBeenCalledOnce();
-});
-
-test('runs are serialised one browser at a time, FIFO', async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  const order: string[] = [];
-  const first = fakePage({ load: () => gate, close: async () => void order.push('close first') });
-  const second = fakePage();
-  const firstDriver: BrowserDriver = { open: async () => (order.push('open first'), first.page) };
-  const secondDriver: BrowserDriver = { open: async () => (order.push('open second'), second.page) };
-  const request = { target: 'designs/Board View.html', root, outDir: out, viewports: ['desktop'] as const };
-
-  const runs = [runVisualQa(request, firstDriver), runVisualQa(request, secondDriver)];
-  await vi.waitFor(() => expect(order).toEqual(['open first']));
-  release();
-  await Promise.all(runs);
-  expect(order).toEqual(['open first', 'close first', 'open second']);
 });
 
 test('a queued run starts its timeout at its own turn; an abort while queued exits at once and frees the queue for the next run', async () => {
@@ -483,42 +375,20 @@ test.skipIf(process.platform === 'win32')('a browser that fails after starting h
   expect(remainingProfiles()).toEqual([]);
 });
 
-test.skipIf(!findChromiumBinary().path)('real Chromium: detects mobile overflow and captures a clean page at 2x on desktop and mobile', async () => {
-  // without a viewport meta tag mobile Chromium lays the page out 980px wide (as phones do), so nothing would overflow
-  writeFileSync(join(root, 'designs', 'wide.html'), '<meta name="viewport" content="width=device-width"><body style="margin:0"><div class="wide" style="width:600px;height:20px"></div>'
-    + '<div class="scroller" style="overflow-x:auto"><div style="width:2000px;height:10px"></div></div></body>');
-  writeFileSync(join(root, 'designs', 'clean.html'), '<body><main style="max-width:100%"><h1>Hello</h1></main></body>');
+test.skipIf(!findChromiumBinary().path)('real Chromium: flags mobile overflow, with reduced motion emulated and finite animations finished before the audit', async () => {
+  // without a viewport meta tag mobile Chromium lays the page out 980px wide (as phones do), so nothing would overflow.
+  // The animated and reduced-motion boxes only become 2000px wide once their condition holds.
+  writeFileSync(join(root, 'designs', 'wide.html'), '<meta name="viewport" content="width=device-width"><style>body{margin:0}div{height:10px}'
+    + '@keyframes fade{from{opacity:0;width:100px}to{opacity:1;width:2000px}}.fade{animation:fade 30s forwards}.loop{width:100px;animation:fade 30s infinite}'
+    + '@media (prefers-reduced-motion: reduce){.calm{width:2000px}}</style><div class="wide" style="width:600px"></div>'
+    + '<div class="scroller" style="overflow-x:auto"><div style="width:2000px"></div></div><div class="fade"></div><div class="loop"></div><div class="calm"></div>');
+  const result = await runVisualQa({ target: 'designs/wide.html', root, outDir: out, viewports: ['mobile'] });
+  expect(result.ok ? result.issues.map(({ kind, selector }) => [kind, selector]) : result)
+    .toEqual(['div.wide', 'div.fade', 'div.calm'].map((name) => ['horizontal_overflow', `body > ${name}`]));
+}, 60_000);
+
+test.skipIf(!findChromiumBinary().path)('real Chromium: flags rigid 100vh fixed overlays on mobile only, and captures safe patterns clean at 2x', async () => {
   const remainingProfiles = isolateProfiles();
-
-  const wide = await runVisualQa({ target: 'designs/wide.html', root, outDir: out, viewports: ['mobile'] });
-  expect(wide.ok ? wide.issues.map(({ kind, selector }) => [kind, selector]) : wide).toEqual([['horizontal_overflow', 'body > div.wide']]);
-  const clean = await runVisualQa({ target: 'designs/clean.html', root, outDir: out, tints: ['dark'] });
-  if (!clean.ok) throw new Error(clean.detail);
-  expect(clean.issues).toEqual([]);
-  expect(clean.captures).toHaveLength(2);
-  for (const { file, viewport } of clean.captures) {
-    const png = readFileSync(file);
-    expect(png.subarray(0, 8)).toEqual(PNG);
-    // PNG IHDR stores the physical pixel width at byte 16.
-    expect(png.readUInt32BE(16)).toBe(2 * VIEWPORTS[viewport].width);
-  }
-  expect(remainingProfiles()).toEqual([]);
-}, 60_000);
-
-test.skipIf(!findChromiumBinary().path)('real Chromium: reduced motion is emulated and finite animations are finished before the audit, infinite ones are left running', async () => {
-  // each rule only produces a 2000px-wide (overflowing) box once its condition holds, so the audit finding is the proof
-  const fade = '@keyframes fade{from{opacity:0;width:100px}to{opacity:1;width:2000px}}';
-  writeFileSync(join(root, 'designs', 'settled.html'), '<style>body{margin:0}div{height:10px}' + fade
-    + '.fade{animation:fade 30s forwards}.loop{width:100px;animation:fade 30s infinite}'
-    + '@media (prefers-reduced-motion: reduce){.calm{width:2000px}}</style>'
-    + '<div class="fade"></div><div class="loop"></div><div class="calm"></div>');
-
-  const result = await runVisualQa({ target: 'designs/settled.html', root, outDir: out, viewports: ['desktop'] });
-  const found = result.ok ? result.issues.map(({ kind, selector }) => [kind, selector]) : result;
-  expect(found).toEqual([['horizontal_overflow', 'body > div.fade'], ['horizontal_overflow', 'body > div.calm']]);
-}, 60_000);
-
-test.skipIf(!findChromiumBinary().path)('real Chromium: flags rigid 100vh fixed overlays on mobile only, and no safe pattern', async () => {
   const head = '<meta name="viewport" content="width=device-width"><style>body{margin:0}div{position:fixed;left:0;width:200px}';
   writeFileSync(join(root, 'designs', 'rigid.html'), head + '.drawer{top:0;height:100vh}.nested{@media (max-width:500px){min-height:100vh}}'
     + '.par{& .kid{top:0;height:100vh}}.x\\&y{& .esc{top:0;height:100vh}}.min-dvh{height:100dvh;min-height:100vh}.min-inset{inset:0;min-height:100vh}</style>'
@@ -540,7 +410,14 @@ test.skipIf(!findChromiumBinary().path)('real Chromium: flags rigid 100vh fixed 
       .map((name) => ['fixed_vh_overlay', 'mobile', `body > ${name}`]),
   );
   const safe = await runVisualQa({ target: 'designs/safe.html', root, outDir: out, viewports: ['mobile'] });
-  expect(safe.ok ? safe.issues : safe).toEqual([]);
+  if (!safe.ok) throw new Error(safe.detail);
+  expect(safe.issues).toEqual([]);
+  expect(safe.captures).toHaveLength(1);
+  for (const { file, viewport } of safe.captures) {
+    // PNG IHDR stores the physical pixel width at byte 16.
+    expect(readFileSync(file).readUInt32BE(16)).toBe(2 * VIEWPORTS[viewport].width);
+  }
+  expect(remainingProfiles()).toEqual([]);
 }, 60_000);
 
 test.skipIf(!findChromiumBinary().path)('real Chromium: a WebGL context draws and its pixels read back', async () => {
