@@ -515,6 +515,9 @@ export const RUNS = {
   slice: `${RUN_COLUMNS} WHERE r.slice_id = ? AND r.created_at < ? ${NEWEST}`,
   session: `${RUN_COLUMNS} WHERE r.lead_session_id = ? AND r.created_at < ? ${NEWEST}`,
   all: `${RUN_COLUMNS} WHERE r.created_at < ? ${NEWEST}`,
+  // Open runs through `runs_open`, kept only while a dispatch is running: as many as there are jobs, however many finished since.
+  running: `${RUN_COLUMNS} WHERE r.ended_at IS NULL AND EXISTS (SELECT 1 FROM step_dispatches WHERE run_id = r.id AND ended_at IS NULL)
+    ORDER BY r.created_at DESC`,
 } as const;
 
 const HANDOFF = `SELECT json_extract(config_json, '$.handoff.kind') AS kind, json_extract(config_json, '$.handoff.tokens') AS tokens,
@@ -546,9 +549,10 @@ function withSteps(conn: Pick<SqlConnection, 'prepare'>, runs: Run[]): Run[] {
   return runs.map((run) => ({ ...run, steps: byRun.get(run.runId) ?? [] }));
 }
 
-/** One run, or a page of a slice's (named first), a chat's or the project's runs, newest first. */
+/** One run, every running one, or a page of a slice's (named first), a chat's or the project's runs, newest first. */
 function listRuns(conn: Pick<SqlConnection, 'prepare'>, input: RpcInput<'pipeline.runs'>): Runs {
   if (input.scope === 'one') return { runs: withSteps(conn, conn.prepare(RUNS.one).all(input.runId) as unknown as Run[]), more: false };
+  if (input.scope === 'running') return { runs: withSteps(conn, conn.prepare(RUNS.running).all() as unknown as Run[]), more: false };
   const { sliceId, sessionId, before = Number.MAX_SAFE_INTEGER, limit = EVENT_PAGE } = input;
   const page = [before, limit + 1] as const;
   const rows = (sliceId !== undefined ? conn.prepare(RUNS.slice).all(sliceId, ...page)

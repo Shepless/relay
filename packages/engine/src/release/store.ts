@@ -194,6 +194,8 @@ const SET_VERSION = `UPDATE releases SET version = ?1, updated_at = ?2,
 
 /** Versions of the releases still open (through `releases_open`), other than this one: a version one of them holds is taken. */
 export const OPEN_VERSIONS = `SELECT version FROM releases WHERE ${OPEN_RELEASE} AND id <> ? AND version IS NOT NULL`;
+/** A row when version `?1` (or its bare form `?2`) belongs to any shipped release, or an open one other than `?3`. */
+export const TAKEN_VERSION = `SELECT 1 FROM releases WHERE version IN (?1, ?2) AND (released_at IS NOT NULL OR (${OPEN_RELEASE} AND id <> ?3)) LIMIT 1`;
 
 /** The target a release carries until the publish pins the project's recipe (`pinRecipe`): anything but a JSON object. */
 const UNPINNED_TARGET = 'none';

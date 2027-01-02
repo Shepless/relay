@@ -3,7 +3,8 @@
 // archived, is never eligible for any of them. Deletion goes through the file store, so a file's attachments are
 // detached and an upload's `.relay-media` companion goes with it.
 import { CLEANUP_BUCKETS, FILES_DELETE_MAX, type RpcOutput } from '@relay-v3/contract';
-import { ExternalLinksStore, type SqlConnection } from '@relay-v3/storage';
+import { DomainEventsStore, ExternalLinksStore, pruneWorkerItems, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { deleteProjectFiles, listProjectFiles } from './store';
 
 type ProjectFile = RpcOutput<'files.list'>['files'][number];
@@ -103,6 +104,24 @@ export async function runAutoCleanup(conn: SqlConnection, recordsDir: string, no
   return remove(conn, recordsDir, files.filter((file) => autoEligible(file, cutoff, linked)), now);
 }
 
+/**
+ * Drops old database rows and the blobs only they used: aged worker transcripts and delivered events, a batch at a time,
+ * yielding between batches and stopping early once `stopped`.
+ */
+async function pruneOldRecords(conn: SqlConnection, blobs: BlobStore, clock: () => number, stopped: () => boolean): Promise<void> {
+  const now = clock();
+  while (!stopped() && pruneWorkerItems(conn, blobs, now).sessions > 0) await yieldToLoop();
+  const events = new DomainEventsStore(conn, blobs);
+  let cursor: Parameters<DomainEventsStore['prune']>[1] = null;
+  while (!stopped()) {
+    const page: ReturnType<DomainEventsStore['prune']> = conn.transaction(() => events.prune(now, cursor));
+    sweepOrphanBlobs(conn, blobs, page.candidates);
+    cursor = page.cursor;
+    if (cursor === null) return;
+    await yieldToLoop();
+  }
+}
+
 /** When the last auto-clean finished, in `standing_consents`: the engine sleeps and wakes, so the cooldown must outlive it. */
 const LAST_AUTO_CLEANUP = 'files:lastAutoCleanupAt';
 const READ_LAST = 'SELECT CAST(value AS INTEGER) AS at FROM standing_consents WHERE key = ?';
@@ -114,6 +133,7 @@ const COOLDOWN_MS = 24 * 3_600_000;
 
 interface SchedulerPlaces {
   readonly conn: SqlConnection;
+  readonly blobs: BlobStore;
   readonly recordsDir: string;
   readonly now: () => number;
   /** Told which files an auto-clean removed, once it has: the chat cards that asked for them settle. */
@@ -122,8 +142,9 @@ interface SchedulerPlaces {
 
 /**
  * Runs the auto-clean while the engine is awake: once soon after it starts and every 6 hours after, at most once in
- * 24 hours (the last time kept in the project's records) and only while a window is set. Its timers never keep the
- * process alive, and a cold project is never woken for it: it simply runs the next time the project is awake.
+ * 24 hours (the last time kept in the project's records) and only while a window is set. Every check also prunes old
+ * database records, whatever the file window. Its timers never keep the process alive, and a cold project is never
+ * woken for it: it simply runs the next time the project is awake.
  */
 export class AutoCleanupScheduler {
   private boot: NodeJS.Timeout | undefined;
@@ -140,10 +161,10 @@ export class AutoCleanupScheduler {
     this.every.unref();
   }
 
-  /** One check: sweeps unless one is under way, the last was under 24 hours ago, or the window is off. Never throws; a failed sweep is tried again at the next check. */
+  /** One check: prunes old records and sweeps files, unless a check is under way. Never throws; what failed is tried again at the next check. */
   check(): Promise<void> {
     if (this.closed || this.sweeping !== null) return this.sweeping ?? Promise.resolve();
-    this.sweeping = this.sweep().catch((error: unknown) => console.error('relay-engine: the file auto-clean failed:', error)).finally(() => (this.sweeping = null));
+    this.sweeping = this.maintain().finally(() => (this.sweeping = null));
     return this.sweeping;
   }
 
@@ -155,9 +176,17 @@ export class AutoCleanupScheduler {
     await this.sweeping;
   }
 
+  private async maintain(): Promise<void> {
+    const { conn, blobs, now } = this.places;
+    if (!conn.db.isOpen) return; // a session that was never drained
+    await this.sweep().catch((error: unknown) => console.error('relay-engine: the file auto-clean failed:', error));
+    await pruneOldRecords(conn, blobs, now, () => this.closed)
+      .catch((error: unknown) => console.error('relay-engine: pruning old records failed:', error));
+  }
+
+  /** Sweeps files unless the last sweep was under 24 hours ago or the window is off. */
   private async sweep(): Promise<void> {
     const { conn, recordsDir, now, onDeleted } = this.places;
-    if (!conn.db.isOpen) return; // a session that was never drained
     const last = (conn.prepare(READ_LAST).get(LAST_AUTO_CLEANUP) as { at: number } | undefined)?.at;
     if (last !== undefined && now() - last < COOLDOWN_MS) return;
     const swept = await runAutoCleanup(conn, recordsDir, now);

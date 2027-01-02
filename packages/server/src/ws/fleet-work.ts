@@ -15,8 +15,6 @@ export interface ActiveJob {
 /** Per worker, the slices whose failing check the owner overruled this week, and the latest of them. */
 export type Overruled = ReadonlyMap<string, { readonly slices: number; readonly lastSeenAt: number }>;
 
-/** How many of an engine's newest runs are read; `pipeline.runs` cannot yet ask for open runs alone, so a long run outlived by this many newer ones is missed. */
-const RUN_WINDOW = 20;
 /** An open run with neither a slice nor a chat is a playbook's or a release's; both are workflow runs. */
 const WORKFLOW_TITLE = 'Workflow run';
 const CHAT_TITLE = 'Lead chat';
@@ -27,11 +25,11 @@ const CHAT_TITLE = 'Lead chat';
  * review, dispatches on several machines) are one job each, on the machine running it.
  */
 async function jobsOf(call: FleetCall, projectId: string): Promise<ActiveJob[]> {
-  const { runs } = await call(projectId, 'pipeline.runs', { scope: 'list', limit: RUN_WINDOW });
+  const { runs } = await call(projectId, 'pipeline.runs', { scope: 'running' });
   const titles = new Map<string, Promise<string>>();
   const titleOf = (sliceId: string): Promise<string> =>
     titles.get(sliceId) ?? titles.set(sliceId, call(projectId, 'roadmap.item', { target: 'slice', sliceId: sliceId as never }).then(({ title }) => title, () => sliceId)).get(sliceId)!;
-  const jobs = runs.filter((run) => run.status === 'running').flatMap((run) =>
+  const jobs = runs.flatMap((run) =>
     (run.steps ?? []).filter((step) => step.status === 'running').map(async (step) => ({
       projectId,
       title: run.sliceId ? await titleOf(run.sliceId) : run.sessionId ? CHAT_TITLE : WORKFLOW_TITLE,

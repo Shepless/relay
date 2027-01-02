@@ -14,15 +14,15 @@ const RUNS: Record<string, Run[]> = {
     // open but idle (held, waiting out a retry or an owner ruling, a playbook parked at its gate): not a job
     run({ sliceId: 's2' as never, step: 'build', steps: [step('build', 'failed', { startedAt: 120 })] }),
     run({ steps: [step('draft', 'running', { startedAt: 300 })] }),
-    run({ status: 'succeeded', endedAt: 400, steps: [step('build', 'running')] }),
   ],
   beta: [run({ sessionId: 'c1' as never, startedAt: 500, steps: [step('chat', 'running')] })],
 };
 
-const call = (async (projectId: string, name: string) => {
+const call = (async (projectId: string, name: string, input: { scope?: string }) => {
   if (projectId === 'broken') throw new Error('engine gone');
   if (name === 'roadmap.item') return { title: 'Fix login' };
   if (name === 'efficiency.report') return { checkHealth: { machines: [{ workerId: REMOTE, slices: projectId === 'alpha' ? 2 : 1, lastSeenAt: projectId === 'alpha' ? 900 : 700 }] } };
+  expect(input).toEqual({ scope: 'running' }); // never a window of the newest runs, which a long job falls out of
   return { runs: RUNS[projectId] ?? [], more: false };
 }) as never;
 

@@ -246,11 +246,12 @@ export const PIPELINE_PROCEDURES = {
       more: boolean(),
     }),
   ),
-  /** Runs, newest first: a window of a slice's or a chat's runs (`before` a run's start time), or one run. */
+  /** Runs, newest first: a window of a slice's or a chat's runs (`before` a run's start time), every run with a step running now, or one run. */
   'pipeline.runs': procedure(
     discriminated(
       'scope',
       object({ scope: literal('list'), sliceId: optional(sliceId), sessionId: optional(sessionId), ...page }),
+      object({ scope: literal('running') }),
       object({ scope: literal('one'), runId }),
     ),
     object({ runs: array(runSummary), more: boolean() }),

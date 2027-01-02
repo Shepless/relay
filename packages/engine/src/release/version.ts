@@ -1,12 +1,13 @@
 // A release's semver version (`v3.0.1`, `v3.1.0`): pure version math in `computeNextVersion`, fed by bounded
-// reads in `suggestedVersions` (the 50 highest git tags, the 10 newest shipped releases, `package.json`, and the
+// reads in `suggestedVersions` (the version-shaped git tags, every shipped release, `package.json`, and the
 // release's slices), and `ensureVersionFree`, which moves past a version something else already took.
 import { compareSemver, formatSemver, parseSemver, type Semver } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTest, runGit } from '../git/git';
-import { OPEN_VERSIONS, readySlice, releaseMembers } from './store';
+import { versionTags } from './detect';
+import { readySlice, releaseMembers, TAKEN_VERSION } from './store';
 
 /** What the next version is computed from. */
 export interface VersionInputs {
@@ -43,13 +44,8 @@ export function computeNextVersion(inputs: VersionInputs): string {
   return formatSemver(inputs.feature ? [major, minor + 1, 0] : [major, minor, patch + 1]);
 }
 
-/** The 50 highest tags by version: bounded however many the repository has. */
-const TAG_ARGS = ['for-each-ref', '--count=50', '--sort=-v:refname', '--format=%(refname:short)', 'refs/tags'] as const;
-/** The 10 newest shipped releases, through `releases_recent`. */
-const RECENT_RELEASED = 'SELECT version FROM releases WHERE released_at IS NOT NULL ORDER BY released_at DESC, id DESC LIMIT 10';
-async function tagNames(repoDir: string, signal?: AbortSignal): Promise<string[]> {
-  return (await runGit(repoDir, TAG_ARGS, signal)).split('\n').map((line) => line.trim()).filter(Boolean);
-}
+/** Every shipped release's version, through `releases_recent`. */
+const RELEASED = 'SELECT version FROM releases WHERE released_at IS NOT NULL';
 
 /** `package.json`'s version, or null when it has none that can be read. */
 function packageVersion(repoDir: string): string | null {
@@ -72,8 +68,8 @@ const SHIPS_FEATURE = `SELECT EXISTS (SELECT 1 FROM slices AS s LEFT JOIN milest
 
 /** What the repository and the shipped releases say of versions so far: read once and shared by the functions below. */
 export async function versionInputs(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, signal?: AbortSignal): Promise<Omit<VersionInputs, 'feature'>> {
-  const released = (conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version);
-  return { tags: await tagNames(repoDir, signal), released, packageVersion: packageVersion(repoDir) };
+  const released = (conn.prepare(RELEASED).all() as { version: string | null }[]).map((row) => row.version);
+  return { tags: await versionTags(repoDir, signal), released, packageVersion: packageVersion(repoDir) };
 }
 
 /** The latest tagged or shipped version, `v0.0.0` with none: what the owner's patch, minor or major choice raises. */
@@ -107,20 +103,14 @@ interface VersionClaim {
   readonly idempotencyKey: string;
 }
 
-/** The versions other releases hold: those recently shipped, and those still open. */
-const heldVersions = (conn: Pick<SqlConnection, 'prepare'>, releaseId: string): ReadonlySet<string | null> => new Set([
-  ...(conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version),
-  ...(conn.prepare(OPEN_VERSIONS).all(releaseId) as { version: string }[]).map((row) => row.version),
-]);
-
 /**
- * Whether something else has version `name` (`vX.Y.Z`): a release in `held`, or a tag of that name, unless it carries this
+ * Whether something else has version `name` (`vX.Y.Z`): a shipped or other open release, or a tag of that name, unless it carries this
  * release's own `Relay-Release` trailer (a crash-resumed publish keeps its tag). A bare `X.Y.Z` tag (a repository that
  * tags without the `v`) takes the version too, as `computeNextVersion` reads it.
  */
-async function isTaken(repoDir: string, name: string, held: ReadonlySet<string | null>, claim: VersionClaim, signal?: AbortSignal): Promise<boolean> {
+async function isTaken(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, name: string, claim: VersionClaim, signal?: AbortSignal): Promise<boolean> {
   const bare = name.slice(1);
-  if (held.has(name) || held.has(bare)) return true;
+  if (conn.prepare(TAKEN_VERSION).get(name, bare, claim.releaseId)) return true;
   for (const tag of [name, bare]) {
     if (!(await gitTest(repoDir, ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`], signal))) continue;
     const message = await runGit(repoDir, ['for-each-ref', '--format=%(contents)', `refs/tags/${tag}`], signal);
@@ -132,13 +122,12 @@ async function isTaken(repoDir: string, name: string, held: ReadonlySet<string |
 
 /** `version`, or the first patch above it nothing else has (`isTaken`). */
 export async function ensureVersionFree(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, version: string, claim: VersionClaim, signal?: AbortSignal): Promise<string> {
-  const held = heldVersions(conn, claim.releaseId);
   const parsed = parseSemver(version);
   if (!parsed) throw new Error(`${version} is not a semver version`);
   const [major, minor, patch] = parsed;
   for (let tries = 0; tries < MAX_BUMPS; tries += 1) {
     const name = formatSemver([major, minor, patch + tries]);
-    if (!(await isTaken(repoDir, name, held, claim, signal))) return name;
+    if (!(await isTaken(conn, repoDir, name, claim, signal))) return name;
   }
   throw new Error(`No free version within ${MAX_BUMPS} patches of ${version}`);
 }
@@ -154,6 +143,6 @@ export async function ownerVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir
   const parsed = parseSemver(version);
   if (!parsed) throw new Error(`${version} is not a semver version (use X.Y.Z, e.g. 1.0.0)`);
   const wanted = formatSemver(parsed);
-  if (await isTaken(repoDir, wanted, heldVersions(conn, claim.releaseId), claim, signal)) throw new VersionTakenError(`Version ${wanted} is already taken by a release or git tag`);
+  if (await isTaken(conn, repoDir, wanted, claim, signal)) throw new VersionTakenError(`Version ${wanted} is already taken by a release or git tag`);
   return wanted;
 }

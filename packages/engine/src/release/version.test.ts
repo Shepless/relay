@@ -111,3 +111,18 @@ test('suggestedVersions offers patch and minor, suggesting minor when the releas
   conn.prepare("UPDATE slices SET landed_branch = 'main' WHERE id = 's1'").run();
   expect((await suggestedVersions(conn, dir, null)).suggested).toBe('minor');
 });
+
+test('many other tags and releases never hide a version tag, an old release\'s version or a taken one', async () => {
+  const dir = repo();
+  commit(dir, { 'a.txt': 'a' });
+  sh(dir, 'tag', 'v2.4.0');
+  for (let i = 0; i < 60; i += 1) sh(dir, 'tag', `zz-deploy-${i}`);
+  const conn = testProject();
+  expect(await suggestedVersions(conn, dir, null)).toMatchObject({ patch: 'v2.4.1' });
+
+  // The highest version shipped longest ago, behind more than ten newer releases.
+  release(conn, 'old', '3.0.0', 1);
+  for (let i = 0; i < 12; i += 1) release(conn, `new${i}`, `v2.4.${i + 1}`, 10 + i);
+  expect(await suggestedVersions(conn, dir, null)).toMatchObject({ patch: 'v3.0.1' });
+  expect(await ensureVersionFree(conn, dir, 'v3.0.0', { releaseId: 'r1', idempotencyKey: 'm1:1' })).toBe('v3.0.1');
+});

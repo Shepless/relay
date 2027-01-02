@@ -3,6 +3,8 @@ import type { BlobStore } from './store';
 import { sweepOrphanBlobs } from './sweep';
 
 const DAY_MS = 86_400_000;
+/** The most sessions one pass prunes, so no transaction holds the database for long. */
+const SESSION_BATCH = 50;
 
 /**
  * Worker sessions (never the primary Lead chat) of runs that ended at least `worker_retention_days` before `?` and
@@ -20,7 +22,8 @@ const AGED_SESSIONS = `WITH RECURSIVE held(session_id) AS (
   CROSS JOIN step_dispatches AS d ON d.id = s.dispatch_id
   CROSS JOIN runs AS r ON r.id = d.run_id
   WHERE s.is_primary_lead = 0
-    AND r.ended_at <= ? - (SELECT worker_retention_days FROM project_settings WHERE id = 1) * ${DAY_MS}`;
+    AND r.ended_at <= ? - (SELECT worker_retention_days FROM project_settings WHERE id = 1) * ${DAY_MS}
+  LIMIT ${SESSION_BATCH}`;
 const THEIR_BLOBS = `SELECT DISTINCT b.hash AS hash FROM json_each(?) AS a
   JOIN items AS i ON i.session_id = a.value
   JOIN item_blobs AS b ON b.item_id = i.id`;
@@ -34,7 +37,8 @@ interface Pruned {
 }
 
 /**
- * Deletes the raw `items` of worker sessions whose run ended longer ago than the project's `worker_retention_days`,
+ * Deletes the raw `items` of up to `SESSION_BATCH` worker sessions whose run ended longer ago than the project's
+ * `worker_retention_days` (call again until it prunes none),
  * in one `BEGIN IMMEDIATE` transaction, announcing each pruned session; then deletes the blobs only those items used.
  * Lead chats, sessions, turns (with their token totals) and file changes are kept.
  */

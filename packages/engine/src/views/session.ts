@@ -438,7 +438,7 @@ export class EngineSession {
     this.cards.reconcileAll(); // what changed while the engine was cold: a restart mid-approval
     const onDeleted = (paths: readonly string[]): void => paths.forEach((path) => this.cards.note('file', path));
     if (options.recordsDir) {
-      this.autoCleanup = new AutoCleanupScheduler({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted });
+      this.autoCleanup = new AutoCleanupScheduler({ conn, blobs: options.blobs, recordsDir: options.recordsDir, now: this.now, onDeleted });
       this.autoCleanup.start();
     }
     const checks = checkActions({

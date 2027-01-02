@@ -1,4 +1,4 @@
-import { openProjectDatabase, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,7 +43,7 @@ function project() {
     utimesSync(file, (START - ageDays * DAY) / 1000, (START - ageDays * DAY) / 1000);
   };
   const exists = (path: string): boolean => existsSync(path.startsWith('uploads/') ? join(dir, path) : join(recordsDir, path));
-  return { dir, conn, recordsDir, write, exists };
+  return { dir, conn, blobs: new BlobStore(join(dir, 'blobs')), recordsDir, write, exists };
 }
 
 const attach = (conn: SqlConnection, owner: 'milestone_id' | 'slice_id', id: string, path: string): void =>
@@ -146,7 +146,7 @@ test('files.settings keeps the window as null or a whole number of days of at le
 test('the scheduler sweeps at most once in 24 hours across restarts, only after a sweep finishes, never while the window is off, and tells which files went', async () => {
   const p = project();
   const told: (readonly string[])[] = [];
-  const scheduler = () => new AutoCleanupScheduler({ conn: p.conn, recordsDir: p.recordsDir, now, onDeleted: (paths) => told.push(paths) });
+  const scheduler = () => new AutoCleanupScheduler({ conn: p.conn, blobs: p.blobs, recordsDir: p.recordsDir, now, onDeleted: (paths) => told.push(paths) });
   const consent = () => p.conn.prepare("SELECT value FROM standing_consents WHERE key = 'files:lastAutoCleanupAt'").get();
   p.write('qa/a.png', 1, 40);
 
@@ -179,19 +179,19 @@ test('a failed sweep is logged, leaves no cooldown, and is tried again at the ne
     if (broken) throw new Error('clock failed');
     return clock;
   };
-  const scheduler = new AutoCleanupScheduler({ conn: p.conn, recordsDir: p.recordsDir, onDeleted: () => undefined, now: failingClock });
+  const scheduler = new AutoCleanupScheduler({ conn: p.conn, blobs: p.blobs, recordsDir: p.recordsDir, onDeleted: () => undefined, now: failingClock });
   await scheduler.check();
-  expect([failure.mock.calls.length, p.exists('qa/a.png')]).toEqual([1, true]);
+  expect([failure.mock.calls.length, p.exists('qa/a.png')]).toEqual([2, true]); // the file sweep and the record pruning
   broken = false;
   await scheduler.check();
-  expect([failure.mock.calls.length, p.exists('qa/a.png')]).toEqual([1, false]);
+  expect([failure.mock.calls.length, p.exists('qa/a.png')]).toEqual([2, false]);
   failure.mockRestore();
 });
 
 test('the scheduler checks 5 seconds after it starts and every 6 hours after, and close stops every timer and waits for a sweep under way', async () => {
   vi.useFakeTimers();
   const p = project();
-  const scheduler = new AutoCleanupScheduler({ conn: p.conn, recordsDir: p.recordsDir, now, onDeleted: () => undefined });
+  const scheduler = new AutoCleanupScheduler({ conn: p.conn, blobs: p.blobs, recordsDir: p.recordsDir, now, onDeleted: () => undefined });
   scheduler.start();
   expect(vi.getTimerCount()).toBe(2);
   p.write('qa/a.png', 1, 40);
@@ -219,4 +219,23 @@ test('the scheduler checks 5 seconds after it starts and every 6 hours after, an
   await vi.advanceTimersByTimeAsync(24 * HOUR);
   await scheduler.check();
   expect(p.exists('qa/c.png')).toBe(true);
+});
+
+test('each scheduler check prunes aged worker transcripts and delivered events in batches, with their blobs, even with the file window off', async () => {
+  const p = project();
+  await settingsHandlers(p.conn, undefined)['files.settings']({ op: 'set', retentionDays: null });
+  // 120 worker sessions of a run that ended long ago: more than two batches.
+  p.conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('r1', 'o', '{}', 'completed', 0, 0, 0);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120)
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
+      SELECT 'd' || i, 'r1', 's' || i, 'agent', 1, 'completed', 0, 0, 0 FROM n;
+    INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) SELECT 'w' || substr(id, 2), 'Coder', 'codex', id, 'ended', 0, 0 FROM step_dispatches;
+    INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) SELECT id, 'i', 1, 'message', '{}', 0, 0 FROM sessions WHERE dispatch_id IS NOT NULL`);
+  const { hash } = p.blobs.put('only an old event uses this');
+  p.conn.prepare(`INSERT INTO domain_events (event_id, kind, subject, occurrence, occurred_at, schema_version, payload_json, blob_hash)
+    VALUES ('e1', 'k', 's', 'o', 0, 1, '{}', ?)`).run(hash);
+  const count = (table: string): unknown => p.conn.prepare(`SELECT count(*) AS n FROM ${table}`).get();
+
+  await new AutoCleanupScheduler({ conn: p.conn, blobs: p.blobs, recordsDir: p.recordsDir, now, onDeleted: () => undefined }).check();
+  expect([count('items'), count('domain_events'), p.blobs.list()]).toEqual([{ n: 0 }, { n: 0 }, []]);
 });

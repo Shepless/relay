@@ -20,7 +20,7 @@ import type { HostBridge, HostInput } from '../tools/preview';
 import { COMPANION_DEPLOYMENT } from '../release/images.fixture';
 import { ReleaseRunner } from '../release/runner';
 import { computePublishPlan } from '../release/publish-plan';
-import { OPEN_VERSIONS, ReleaseStore } from '../release/store';
+import { ReleaseStore, TAKEN_VERSION } from '../release/store';
 import type { SliceId } from '@relay-v3/contract';
 import { liveAdapters, releaseNotes, runCheck, setUpBuild, stepTask, type LiveDeps } from './adapters';
 import { JobCaller } from './remote';
@@ -479,7 +479,7 @@ test('a resumed publish whose version check itself fails keeps the recorded git 
   conn.prepare("UPDATE releases SET data_json = json_object('versionSource', 'owner', 'publishPhase', 'git')").run();
   const flaky = new Proxy(conn, {
     get: (target, key) => {
-      if (key === 'prepare') return (sql: string) => (sql === OPEN_VERSIONS ? (() => { throw new Error('database is locked'); })() : target.prepare(sql));
+      if (key === 'prepare') return (sql: string) => (sql === TAKEN_VERSION ? (() => { throw new Error('database is locked'); })() : target.prepare(sql));
       const value: unknown = Reflect.get(target, key);
       return typeof value === 'function' ? value.bind(target) : value;
     },

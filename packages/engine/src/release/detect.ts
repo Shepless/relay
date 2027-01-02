@@ -3,7 +3,7 @@
 // owner chose to keep it (`legacy_relay_mode = 'keep'`). Once one is saved, including `{ kind: 'none' }`, nothing
 // here runs. Precedence, first match wins: `.relay/release.json` -> `package.json` `relay.registry` -> `RELAY_REGISTRY`
 // with a standard `Dockerfile` -> a release script or Makefile target -> semver git tags -> none.
-import { normalizeImage, normalizeRegistry } from '@relay-v3/contract';
+import { normalizeImage, normalizeRegistry, parseSemver } from '@relay-v3/contract';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { runGit } from '../git/git';
@@ -16,7 +16,6 @@ export type Recipe =
   | { readonly kind: 'registry'; readonly registry: string; readonly image: string; readonly dockerfile?: string; readonly context?: string };
 type RegistryRecipe = Extract<Recipe, { kind: 'registry' }>;
 
-const SEMVER_TAG = /^v?\d+\.\d+\.\d+$/;
 /** Where a repository keeps its Dockerfile, in order; a bounded list, never a crawl. */
 const DOCKERFILES = ['Dockerfile', 'deploy/Dockerfile', 'docker/Dockerfile', '.docker/Dockerfile'] as const;
 const SCRIPTS = ['scripts/release.sh', 'release.sh', 'bin/release', 'scripts/release'] as const;
@@ -116,11 +115,17 @@ function releaseCommand(repoDir: string, manifest: Record<string, unknown> | und
   return undefined;
 }
 
-/** Whether any of the repository's 50 highest tags is a semver version. */
+/** Only tags that start like a version, so other tags never crowd one out. */
+const VERSION_TAG_ARGS = ['for-each-ref', '--format=%(refname:short)', 'refs/tags/v[0-9]*', 'refs/tags/[0-9]*'] as const;
+
+/** Every semver tag of the repository (`vX.Y.Z` or `X.Y.Z`), in no particular order. */
+export async function versionTags(repoDir: string, signal?: AbortSignal): Promise<string[]> {
+  return (await runGit(repoDir, VERSION_TAG_ARGS, signal)).split('\n').map((tag) => tag.trim()).filter((tag) => parseSemver(tag) !== null);
+}
+
 async function hasVersionTags(repoDir: string): Promise<boolean> {
   try {
-    const tags = await runGit(repoDir, ['for-each-ref', '--count=50', '--sort=-v:refname', '--format=%(refname:short)', 'refs/tags']);
-    return tags.split('\n').some((tag) => SEMVER_TAG.test(tag.trim()));
+    return (await versionTags(repoDir)).length > 0;
   } catch {
     return false;
   }

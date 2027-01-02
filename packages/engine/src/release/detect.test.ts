@@ -22,6 +22,7 @@ test('detectReleaseRecipe walks its precedence: release.json, relay.registry, RE
   expect(await detectReleaseRecipe(dir, REGISTRY, true)).toEqual({ kind: 'none' });
 
   sh(dir, 'tag', 'v1.2.3');
+  for (let i = 0; i < 60; i += 1) sh(dir, 'tag', `zz-deploy-${i}`); // other tags never crowd the version tag out
   expect(await detectReleaseRecipe(dir, {}, true)).toEqual({ kind: 'tag' });
 
   writeFileSync(join(dir, 'Makefile'), 'build:\n\techo\nrelease:\n\techo\n');

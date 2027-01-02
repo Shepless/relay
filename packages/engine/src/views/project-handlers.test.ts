@@ -287,7 +287,7 @@ test('migration 005 adds the settings columns and the release and run indexes, w
   // The index each list reads its rows through; every other statement is proved by the budget test below.
   const plan = (sql: string): string => (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { parent: number; detail: string }[])
     .flatMap((row) => (row.parent === 0 ? [row.detail] : [])).join('\n');
-  for (const [sql, index] of [[RELEASES.open, 'releases_open'], [RELEASES.shipped, 'releases_recent'], [RUNS.all, 'runs_created'],
+  for (const [sql, index] of [[RELEASES.open, 'releases_open'], [RELEASES.shipped, 'releases_recent'], [RUNS.all, 'runs_created'], [RUNS.running, 'runs_open'],
     [RUNS.session, 'runs_session'], [RUNS.slice, 'runs_slice'], [RUNS.one, 'sqlite_autoindex_runs_1']] as const) {
     expect(plan(sql), index).toContain(index);
     expect(plan(sql), index).not.toMatch(/^SCAN \w+$|TEMP B-TREE FOR ORDER BY/m);
@@ -1007,4 +1007,15 @@ test('pipeline.slice surfaces a review\'s explicit lookClosely, else hunks deriv
     expect(byStep).toContainEqual([{ file: 'x.ts', line: 1, note: 'look', by: 'opus' }]);
     expect(byStep).toContainEqual([{ file: 'src/b.ts', line: 9, note: 'wrong' }, { file: 'src/a.ts', line: 4, note: 'nit' }]);
   });
+});
+
+test('pipeline.runs running answers every run with a step running, however many newer runs finished', async () => {
+  const engine = engineOf();
+  engine.conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('long', 'o', '{}', 'active', 1, 1), ('parked', 'o', '{}', 'active', 2, 2);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at)
+      VALUES ('d-long', 'long', 'build', 'agent', 1, 'running', 1, 1);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+    INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at, ended_at) SELECT 'done' || i, 'o', '{}', 'completed', 10 + i, 10 + i, 10 + i FROM n`);
+  const { runs, more } = await rpc(engine, 'pipeline.runs', { scope: 'running' });
+  expect([runs.map((run) => run.runId), more]).toEqual([['long'], false]);
 });

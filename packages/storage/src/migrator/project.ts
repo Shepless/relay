@@ -58,7 +58,11 @@ export function migrateProject(
     });
     report.anomalies.push(...lines.unmapped.map((line) => `project ${projectId} set-up: ${line} not carried`));
     const blobs = new BlobStore(join(dir, 'blobs'));
-    const pruned = pruneWorkerItems(conn, blobs, at);
+    const pruned = { sessions: 0, items: 0 };
+    for (let batch = pruneWorkerItems(conn, blobs, at); batch.sessions > 0; batch = pruneWorkerItems(conn, blobs, at)) {
+      pruned.sessions += batch.sessions;
+      pruned.items += batch.items;
+    }
     externalizePayloads(conn, blobs);
     const notCarried = uncarriedTables(conn.db, tables);
     conn.db.exec('DETACH DATABASE v2');
@@ -67,7 +71,7 @@ export function migrateProject(
     const knowledgePacks = migrateKnowledge(knowledgeSources, join(dir, 'records', 'docs'), report);
     const counts = { ...countRows(conn.db), blobs: blobs.list().length, knowledgePacks };
     const sizes = { v2Bytes: statSync(v2Store).size, dbBytes: statSync(join(dir, 'project.db')).size, blobBytes: blobBytes(conn.db) };
-    return { id: projectId, v2SchemaVersion, counts, pruned: { sessions: pruned.sessions, items: pruned.items }, sizes, notCarried };
+    return { id: projectId, v2SchemaVersion, counts, pruned, sizes, notCarried };
   } finally {
     conn.db.close();
   }
