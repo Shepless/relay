@@ -173,9 +173,11 @@ export function formatCallChainSummary(trace: CallChainTrace): string {
   const lines: string[] = [];
   if (trace.matchedFunctions.length) {
     lines.push('Matched symbols:');
-    for (const fn of trace.matchedFunctions) {
+    for (const fn of trace.matchedFunctions.slice(0, MAX_MATCHES)) {
       lines.push(`- ${fn.name} (${fn.file}:${fn.line})`);
     }
+    const unlisted = trace.matchedFunctions.length - MAX_MATCHES;
+    if (unlisted > 0) lines.push(`(+${unlisted} more matched symbols not listed)`);
   }
   if (trace.hops.length) {
     lines.push(`Verified AST import & call hops (up to ${MAX_LISTED_HOPS}, so this may not be every one):`);

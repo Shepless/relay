@@ -21,7 +21,7 @@ type ExplainModelResult =
 export type ExplainModelCall = (prompt: string, signal?: AbortSignal) => Promise<ExplainModelResult>;
 
 const EXPLAIN_TIMEOUT_MS = 120_000;
-const ARCHITECTURE_MAX_PROMPT_BYTES = 256 * 1024;
+export const ARCHITECTURE_MAX_PROMPT_BYTES = 256 * 1024;
 const READ_REPLY = `SELECT id, kind FROM items WHERE session_id = ?
   AND kind IN ('assistant_message', 'agent_message_chunk', 'agent_message') ORDER BY ordinal`;
 const AGENT_NAME = 'Architecture';

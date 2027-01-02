@@ -4,7 +4,7 @@ import { isNoisePath, overviewBucket, type RawArchifyScan } from './archify-pure
 import type { PinnedSourceReader } from './archify-source';
 
 const SINGLE_FILE_SLICE_LINES = 450;
-const DEFAULT_CHUNK_CHARS = 90_000;
+const DEFAULT_CHUNK_BYTES = 90_000;
 
 interface FileChunkSection {
   readonly file: string;
@@ -43,20 +43,21 @@ export async function readFullNumberedFile(reader: PinnedSourceReader, relPath: 
   return `### ${relPath} (${lines.length} lines)\n${formatNumberedSlice(lines, 0, lines.length)}`;
 }
 
-async function readFullFileSlices(reader: PinnedSourceReader, relPath: string): Promise<FileChunkSection[] | null> {
+async function readFullFileSlices(reader: PinnedSourceReader, relPath: string, maxBytes: number): Promise<FileChunkSection[] | null> {
   const lines = await reader.readLines(relPath, true);
   if (!lines) return null;
   const totalLines = lines.length;
+  const headerBytes = Buffer.byteLength(`### ${relPath} (lines ${totalLines}-${totalLines} of ${totalLines})\n`, 'utf8');
   const out: FileChunkSection[] = [];
-  // A slice ends at its line or character limit, whichever comes first, so a large file stays prompt-sized.
+  // A slice ends at its line or byte limit, whichever comes first, so a large file stays prompt-sized.
   for (let start = 0, end = 0; start < totalLines; start = end) {
-    let chars = 0;
+    let bytes = headerBytes;
     while (end < totalLines && end - start < SINGLE_FILE_SLICE_LINES) {
-      chars += lines[end]!.length + 8;
-      if (chars > DEFAULT_CHUNK_CHARS && end > start) break;
+      bytes += Buffer.byteLength(`${end + 1}: ${lines[end]!}\n`, 'utf8');
+      if (bytes > maxBytes) break;
       end += 1;
     }
-    if (lines[start]!.length > DEFAULT_CHUNK_CHARS) return null; // one line no prompt can hold
+    if (end === start) return null; // one line no prompt can hold
     const body = formatNumberedSlice(lines, start, end);
     const header = totalLines > end - start
       ? `### ${relPath} (lines ${start + 1}-${end} of ${totalLines})\n`
@@ -72,11 +73,11 @@ export interface PackedFiles {
   readonly omitted: readonly string[];
 }
 
-/** Packs complete secret-screened file slices into context-safe chunks (~90 KB each), and names every file it could not include. */
+/** Packs complete secret-screened file slices into chunks of at most `maxChunkBytes` UTF-8 bytes, and names every file it could not include. */
 export async function packFullFileChunks(
   reader: PinnedSourceReader,
   files: readonly string[],
-  maxChunkChars = DEFAULT_CHUNK_CHARS,
+  maxChunkBytes = DEFAULT_CHUNK_BYTES,
 ): Promise<PackedFiles> {
   const sections: FileChunkSection[] = [];
   const omitted: string[] = [];
@@ -84,7 +85,7 @@ export async function packFullFileChunks(
   for (const file of files) {
     if (!file || seen.has(file) || isNoisePath(file)) continue;
     seen.add(file);
-    const slices = await readFullFileSlices(reader, file);
+    const slices = await readFullFileSlices(reader, file, maxChunkBytes);
     if (slices) sections.push(...slices);
     else omitted.push(file);
   }
@@ -93,8 +94,8 @@ export async function packFullFileChunks(
   let current: string[] = [];
   let size = 0;
   for (const sec of sections) {
-    const len = sec.content.length + 2;
-    if (current.length > 0 && size + len > maxChunkChars) {
+    const len = Buffer.byteLength(sec.content, 'utf8') + 2;
+    if (current.length > 0 && size + len > maxChunkBytes) {
       chunks.push(current.join('\n\n'));
       current = [];
       size = 0;

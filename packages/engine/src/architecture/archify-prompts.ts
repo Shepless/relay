@@ -13,9 +13,14 @@ import {
 } from './archify-ai-context';
 import { formatCallChainSummary, traceCallChains, type CallChainTrace, type CallGraphIndex } from './archify-callgraph';
 import type { RawArchifyScan } from './archify-findings';
-import type { ExplainModelCall } from './archify-model';
+import { ARCHITECTURE_MAX_PROMPT_BYTES, type ExplainModelCall } from './archify-model';
 import { parseJsonObject } from './archify-normalize';
 import type { PinnedSourceReader } from './archify-source';
+
+/** What an assembled concern prompt may weigh, leaving headroom under the model's hard limit. */
+const CONCERN_PROMPT_BYTES = ARCHITECTURE_MAX_PROMPT_BYTES - 56 * 1024;
+const CONCERN_CHUNK_BYTES = 90_000;
+const MAX_FOLD_ROUNDS = 4;
 
 /** A parsed model reply. Nothing in it is trusted: each value is checked where it is read. */
 export type ModelReply = Readonly<Record<string, unknown>>;
@@ -85,13 +90,25 @@ function buildConcernSinglePrompt(input: {
   ].filter(Boolean).join('\n');
 }
 
+const CONCERN_NOTES_SHAPE = '{ "notes": ["short factual observations"], "owners": ["file paths acting as canonical owner"], "issues": ["any split, bypass, or conflicting rule with file:line"], "citations": [{ "file": "exact/path", "line": 1 }] }';
+
 function buildConcernChunkExtractPrompt(label: string, chunkIndex: number, totalChunks: number, body: string): string {
   return [
     `You are reviewing part ${chunkIndex + 1} of ${totalChunks} of the codebase for the cross-cutting concern "${label}".`,
     'Extract ONLY concrete, verified facts from these files. Return ONLY valid JSON:',
-    '{ "notes": ["short factual observations"], "owners": ["file paths acting as canonical owner"], "issues": ["any split, bypass, or conflicting rule with file:line"], "citations": [{ "file": "exact/path", "line": 1 }] }',
+    CONCERN_NOTES_SHAPE,
     '',
     body,
+  ].join('\n');
+}
+
+function buildConcernFoldPrompt(label: string, observations: readonly string[]): string {
+  return [
+    `Condense the observations below about the cross-cutting concern "${label}" into one much shorter set.`,
+    'Keep every distinct owner, issue and file:line citation, merge repeats, and add nothing new. Return ONLY valid JSON:',
+    CONCERN_NOTES_SHAPE,
+    '',
+    `Observations:\n[${observations.join(',')}]`,
   ].join('\n');
 }
 
@@ -101,7 +118,8 @@ function buildConcernSynthesizePrompt(input: {
   readonly boxCatalog: string;
   readonly chainSummary: string;
   readonly omissionNote: string;
-  readonly chunkFindings: readonly ModelReply[];
+  /** Each entry is one set of observations as JSON text. */
+  readonly chunkFindings: readonly string[];
 }): string {
   return [
     `Synthesize the verified file-by-file observations below for the cross-cutting concern "${input.label}".`,
@@ -113,8 +131,72 @@ function buildConcernSynthesizePrompt(input: {
     input.boxCatalog ? `Valid map box IDs:\n${input.boxCatalog}` : '',
     input.chainSummary ? `Verified AST call/import map:\n${input.chainSummary}` : '',
     input.omissionNote ? `Not included below: ${input.omissionNote} Do not assume what those files contain.` : '',
-    `Chunk observations:\n${JSON.stringify(input.chunkFindings)}`,
+    `Chunk observations:\n[${input.chunkFindings.join(',')}]`,
   ].filter(Boolean).join('\n');
+}
+
+const promptBytes = (prompt: string): number => Buffer.byteLength(prompt, 'utf8');
+
+/** Cuts text into pieces of at most `maxBytes` UTF-8 bytes without splitting a character. Nothing is dropped. */
+function splitByBytes(text: string, maxBytes: number): string[] {
+  const bytes = Buffer.from(text, 'utf8');
+  const pieces: string[] = [];
+  for (let start = 0, end = 0; start < bytes.length; start = end) {
+    end = Math.min(bytes.length, start + maxBytes);
+    while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+    pieces.push(bytes.toString('utf8', start, end));
+  }
+  return pieces;
+}
+
+/** Groups observations so each group, joined by commas, fits in `maxBytes`. */
+function batchByBytes(observations: readonly string[], maxBytes: number): string[][] {
+  const batches: string[][] = [];
+  let size = 0;
+  for (const piece of observations.flatMap((each) => splitByBytes(each, maxBytes))) {
+    const length = promptBytes(piece) + 1;
+    if (!batches.length || size + length > maxBytes + 1) {
+      batches.push([]);
+      size = 0;
+    }
+    batches.at(-1)!.push(piece);
+    size += length;
+  }
+  return batches;
+}
+
+async function askForJson(
+  callModel: ExplainModelCall, prompt: string, signal: AbortSignal, invalid: string,
+): Promise<UnitOutcome<ModelReply>> {
+  const res = await callModel(prompt, signal);
+  if (!res.ok) return { ok: false, error: res.message };
+  const reply = parseJsonObject<ModelReply>(res.text);
+  return reply ? { ok: true, data: reply } : { ok: false, error: invalid };
+}
+
+/** Condenses observations in rounds until the final prompt built from them fits the byte budget. */
+async function foldUntilFits(
+  label: string,
+  observations: readonly string[],
+  finalPrompt: (observations: readonly string[]) => string,
+  callModel: ExplainModelCall,
+  signal: AbortSignal,
+): Promise<UnitOutcome<string>> {
+  const batchBytes = CONCERN_PROMPT_BYTES - promptBytes(buildConcernFoldPrompt(label, []));
+  let current = observations;
+  for (let round = 0; ; round += 1) {
+    const prompt = finalPrompt(current);
+    if (promptBytes(prompt) <= CONCERN_PROMPT_BYTES) return { ok: true, data: prompt };
+    if (round === MAX_FOLD_ROUNDS) return { ok: false, error: 'The model notes for this concern stayed too long to combine.' };
+    const folded: string[] = [];
+    for (const batch of batchByBytes(current, batchBytes)) {
+      const res = await askForJson(callModel, buildConcernFoldPrompt(label, batch), signal,
+        'The model returned invalid JSON while combining concern notes.');
+      if (!res.ok) return res;
+      folded.push(JSON.stringify(res.data));
+    }
+    current = folded;
+  }
 }
 
 /** Callers first, then files with a matching function, then the seed files and what they lead to. No file is dropped. */
@@ -157,30 +239,32 @@ export async function analyzeConcernFullFiles(input: {
   const trace = traceCallChains(callIndex, seedFiles.map((f) => ({ file: f, line: 1 })), tokens, { maxDepth: 2, maxFiles: 24 });
   const files = concernFiles(seedFiles, callIndex, trace);
   const chainSummary = formatCallChainSummary(trace);
-  const { chunks, omitted } = await packFullFileChunks(reader, files);
+  const extractEnvelope = promptBytes(buildConcernChunkExtractPrompt(seed.label, files.length * 1000, files.length * 1000, ''));
+  const { chunks, omitted } = await packFullFileChunks(reader, files, Math.min(CONCERN_CHUNK_BYTES, CONCERN_PROMPT_BYTES - extractEnvelope));
   const included = new Set(files);
   const omissionNote = describeOmissions(omitted, trace.unfollowedMatches.filter((file) => !included.has(file)));
   const shared = { label: seed.label, ownerPaths: seed.ownerPaths, boxCatalog, chainSummary, omissionNote };
+  const answer = async (prompt: string, invalid: string): Promise<UnitOutcome<ConcernAnalysis>> => {
+    const res = await askForJson(callModel, prompt, signal, invalid);
+    return res.ok ? { ok: true, data: { reply: res.data, omissionNote } } : res;
+  };
 
-  if (chunks.length <= 1) {
-    const res = await callModel(buildConcernSinglePrompt({ ...shared, body: chunks[0] ?? '' }), signal);
-    if (!res.ok) return { ok: false, error: res.message };
-    const reply = parseJsonObject<ModelReply>(res.text);
-    return reply ? { ok: true, data: { reply, omissionNote } } : { ok: false, error: 'The model returned invalid JSON for concern analysis.' };
+  const single = chunks.length <= 1 ? buildConcernSinglePrompt({ ...shared, body: chunks[0] ?? '' }) : null;
+  if (single !== null && promptBytes(single) <= CONCERN_PROMPT_BYTES) {
+    return answer(single, 'The model returned invalid JSON for concern analysis.');
   }
 
-  const chunkFindings: ModelReply[] = [];
+  const chunkFindings: string[] = [];
   for (let i = 0; i < chunks.length; i += 1) {
-    const res = await callModel(buildConcernChunkExtractPrompt(seed.label, i, chunks.length, chunks[i]!), signal);
-    if (!res.ok) return { ok: false, error: res.message };
-    const notes = parseJsonObject<ModelReply>(res.text);
-    if (!notes) return { ok: false, error: `The model returned invalid JSON for concern chunk ${i + 1}.` };
-    chunkFindings.push(notes);
+    const res = await askForJson(callModel, buildConcernChunkExtractPrompt(seed.label, i, chunks.length, chunks[i]!), signal,
+      `The model returned invalid JSON for concern chunk ${i + 1}.`);
+    if (!res.ok) return res;
+    chunkFindings.push(JSON.stringify(res.data));
   }
-  const synth = await callModel(buildConcernSynthesizePrompt({ ...shared, chunkFindings }), signal);
-  if (!synth.ok) return { ok: false, error: synth.message };
-  const reply = parseJsonObject<ModelReply>(synth.text);
-  return reply ? { ok: true, data: { reply, omissionNote } } : { ok: false, error: 'The model returned invalid JSON while synthesizing concern findings.' };
+  const synthesis = await foldUntilFits(seed.label, chunkFindings,
+    (observations) => buildConcernSynthesizePrompt({ ...shared, chunkFindings: observations }), callModel, signal);
+  if (!synthesis.ok) return synthesis;
+  return answer(synthesis.data, 'The model returned invalid JSON while synthesizing concern findings.');
 }
 
 export async function buildSmellPrompt(

@@ -8,8 +8,13 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { mockRunner } from '../_helpers/acp';
 import { testEngine } from '../_helpers/views';
 import type { SpawnRunner } from '../../src/acp/session';
-import { createEngineExplainModel, type EngineExplainModelOptions } from '../../src/architecture/archify-model';
+import { buildCallGraphIndex, formatCallChainSummary } from '../../src/architecture/archify-callgraph';
+import {
+  ARCHITECTURE_MAX_PROMPT_BYTES, createEngineExplainModel, type EngineExplainModelOptions,
+} from '../../src/architecture/archify-model';
+import { analyzeConcernFullFiles } from '../../src/architecture/archify-prompts';
 import { buildArchifyWorkspace } from '../../src/architecture/archify-pure';
+import { PinnedSourceReader } from '../../src/architecture/archify-source';
 import { analyzeLanguage, runArchifyStaticScan } from '../../src/architecture/archify-worker';
 import { freezeAreas, packets, sourceLines, splitRange } from '../../src/architecture/packet';
 import { BACKGROUND_OWNER, ChatReads } from '../../src/views/chat-reads';
@@ -198,6 +203,65 @@ test('a scan of a pinned commit draws arrows between packages with their counts'
     'packages/plain': [1, 0],
   });
   expect(diagram.routes.map((route) => route.id).sort()).toEqual(['packages/web->packages/core', 'packages/web->packages/plain']);
+});
+
+/** Reviews one concern over `files`, answering each prompt by its kind, and records every prompt. */
+async function reviewConcern(files: Readonly<Record<string, string>>, notes: { extract: string; fold?: string }, boxCatalog = '') {
+  const names = Object.keys(files);
+  const prompts: string[] = [];
+  const outcome = await analyzeConcernFullFiles({
+    seed: { id: 'theme:x', label: 'Payments', files: names, ownerPaths: [] },
+    reader: new PinnedSourceReader({ repoDir: makeRepo(files), commitSha: null, knownFiles: new Set(names) }),
+    scan: { commitSha: null, scannedAt: 1, scanMs: 1, language: 'ts', filesCount: names.length, moduleGraph: { modules: [], edges: [] }, findings: { diagnostics: [] } },
+    callIndex: buildCallGraphIndex(undefined),
+    boxCatalog,
+    callModel: async (prompt) => {
+      prompts.push(prompt);
+      const note = prompt.startsWith('Condense') ? notes.fold ?? 'short' : notes.extract;
+      return { ok: true, text: JSON.stringify({ notes: [note] }) };
+    },
+    signal: new AbortController().signal,
+  });
+  for (const prompt of prompts) expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(ARCHITECTURE_MAX_PROMPT_BYTES);
+  const kinds = prompts.map((prompt) => prompt.split(' ')[0]);
+  return { outcome, prompts, kinds };
+}
+
+const MULTIBYTE = { 'src/pay.ts': `// ${'漢'.repeat(100)}\n`.repeat(1_000) };
+
+test('concern-prompts-stay-under-limit: multibyte files are split by bytes and every line is sent', async () => {
+  const { outcome, prompts, kinds } = await reviewConcern(MULTIBYTE, { extract: 'ok' });
+  expect(outcome.ok).toBe(true);
+  expect(kinds.filter((kind) => kind === 'You').length).toBeGreaterThan(3);
+  expect(prompts.join('\n')).toContain('\n1000: // 漢');
+});
+
+test('concern-prompts-stay-under-limit: oversized notes are folded, even one too big for a single prompt', async () => {
+  const { outcome, kinds } = await reviewConcern(MULTIBYTE, { extract: '漢'.repeat(100_000) });
+  expect(outcome.ok).toBe(true);
+  expect(kinds).toContain('Condense');
+  expect(kinds.at(-1)).toBe('Synthesize');
+});
+
+test('concern-prompts-stay-under-limit: notes that never shrink stop with an error', async () => {
+  const long = 'x'.repeat(250_000);
+  const { outcome, kinds } = await reviewConcern(MULTIBYTE, { extract: long, fold: long });
+  expect(outcome).toMatchObject({ ok: false, error: expect.stringContaining('too long') });
+  expect(kinds).not.toContain('Synthesize');
+  expect(kinds.length).toBeLessThan(200);
+});
+
+test('concern-prompts-stay-under-limit: a one-part review too big to send at once is extracted, then combined', async () => {
+  const { outcome, kinds } = await reviewConcern({ 'src/pay.ts': `// ${'a'.repeat(100)}\n`.repeat(600) }, { extract: 'ok' }, 'b'.repeat(150_000));
+  expect(outcome.ok).toBe(true);
+  expect(kinds).toEqual(['You', 'Synthesize']);
+});
+
+test('concern-prompts-stay-under-limit: a long symbol list is cut and says how many were left out', () => {
+  const matchedFunctions = Array.from({ length: 5_000 }, (_, i) => ({ file: 'src/pay.ts', name: `pay${i}`, line: i + 1, endLine: i + 1 }));
+  const summary = formatCallChainSummary({ seedFiles: [], chainFiles: [], hops: [], unfollowedMatches: [], matchedFunctions });
+  expect(summary.split('\n')).toHaveLength(10);
+  expect(summary).toContain('(+4992 more matched symbols not listed)');
 });
 });
 
