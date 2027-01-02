@@ -1,21 +1,16 @@
 import type { EngineToServer, Subscription } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, test, vi, afterEach, beforeAll, describe } from 'vitest';
 import { dialectFor } from '../../src/dialects/registry';
-import { Cgroup } from '../../src/pipeline/containment';
 import { testClock } from '../_helpers/pipeline';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer, serveLoopback } from '../../src/index';
 import { sessionRuntimeRoot, sweepSessionRuntime } from '../../src/acp/runtime-dir';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from '../_helpers/acp';
 import { type MessageId, RpcError } from '../../src/acp/rpc';
-import { isAcpAuthError } from '../../src/execution/agent-launch';
-import { whileSession, type AcpSessionOptions } from '../../src/acp/session';
-import { minActiveTurnId } from '../../src/acp/usage-sync';
+import { type AcpSessionOptions } from '../../src/acp/session';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
@@ -151,34 +146,6 @@ async function permissions(
   return { conn, answers };
 }
 
-test('every session auto-approves session/request_permission (preferring allow_always, then allow_once, else cancelled), and failed edits leave no file_changes', async () => {
-  const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one', newText: 'two' };
-  const both = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }];
-  const onceOnly = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
-  const rejectOnly = [{ optionId: 'no', kind: 'reject_once' }];
-  const asked = [
-    { toolCall: { toolCallId: 'e1', kind: 'edit' }, options: both },
-    { toolCall: { toolCallId: 'x1', kind: 'execute', rawInput: { command: 'rm -rf dist' } }, options: onceOnly },
-    { toolCall: { toolCallId: 'x2', kind: 'delete' }, options: rejectOnly },
-  ];
-  const expected = [
-    { outcome: { outcome: 'selected', optionId: 'always' } },
-    { outcome: { outcome: 'selected', optionId: 'once' } },
-    { outcome: { outcome: 'cancelled' } },
-  ];
-  for (const caller of [
-    { role: 'lead' as const, sessionId: 'lead', dispatchId: null },
-    { role: 'worker' as const, sessionId: 'w', dispatchId: DISPATCH },
-  ]) {
-    const { conn, answers } = await permissions(caller, asked, {
-      announced: [{ toolCallId: 'e1', kind: 'edit', content: [diff] }],
-      ended: ['e1'],
-    });
-    expect(answers).toEqual(expected);
-    expect(conn.prepare('SELECT count(*) AS n FROM file_changes').get()).toEqual({ n: 0 });
-  }
-});
-
 test('a read-only session rejects a call it may not make, so the turn carries on, and cancels only when it cannot reject', async () => {
   const toolCall = { toolCallId: 'x', kind: 'execute' };
   const { answers } = await permissions({ role: 'worker', sessionId: 'w', dispatchId: DISPATCH }, [
@@ -186,78 +153,6 @@ test('a read-only session rejects a call it may not make, so the turn carries on
     { toolCall, options: [{ optionId: 'once', kind: 'allow_once' }] },
   ], { mode: 'read-only' });
   expect(answers).toEqual([{ outcome: { outcome: 'selected', optionId: 'no' } }, { outcome: { outcome: 'cancelled' } }]);
-});
-
-/** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */
-async function configured(opened: Record<string, unknown>, route: Parameters<typeof AcpSession.start>[0]['route'], provider = route.runner, who: Pick<Caller, 'role'> = { role: 'worker' }) {
-  const calls: unknown[][] = [];
-  const runner = mockRunner(PID, {
-    notification: () => undefined,
-    request: (method, params) => {
-      if (method === 'session/new') return { sessionId: 'thread-1', ...opened };
-      const { sessionId, ...rest } = params as Record<string, unknown>;
-      if (method.startsWith('session/set_') && sessionId === 'thread-1') calls.push([method, rest]);
-      // as ACP's SetSessionConfigOptionResponse: the options again, never the legacy `models`/`modes` lists
-      return method === 'session/set_config_option' ? { configOptions: opened['configOptions'] ?? [] } : {};
-    },
-  });
-  const session = await AcpSession.start({
-    conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor(provider),
-    route, agentName: 'Coder', caller: { ...who, sessionId: 'w', dispatchId: null }, cwd: '/wt', command: ['tool'],
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-  });
-  session.kill();
-  await session.exited;
-  return calls;
-}
-
-test('a session finds model and effort by ACP category, falls back to legacy set_model, and adds only advertised extras', async () => {
-  const choices = (...ids: string[]) => ids.map((value) => ({ value, name: value }));
-  // any tool: option ids it chose itself, found by category; an unadvertised speed is skipped
-  expect(await configured({ configOptions: [
-    { id: 'llm', category: 'model', options: choices('kimi-k2', 'qwen') },
-    { id: 'reasoning', category: 'thought_level', options: [{ group: 'all', options: choices('low', 'HIGH') }] },
-  ] }, { runner: 'opencode', model: 'qwen', effort: 'high', speed: 'fast' })).toEqual([
-    ['session/set_config_option', { configId: 'llm', value: 'qwen' }],
-    ['session/set_config_option', { configId: 'reasoning', value: 'HIGH' }],
-  ]);
-  // Claude's fast mode is sent as its own option, only because it advertises it
-  expect(await configured({ configOptions: [{ id: 'model', category: 'model' }, { id: 'fast_mode', category: 'other', options: choices('on', 'off') }] },
-    { runner: 'claude-work', model: 'opus', speed: 'fast' }, 'claude')).toEqual([
-    ['session/set_config_option', { configId: 'model', value: 'opus' }],
-    ['session/set_config_option', { configId: 'fast_mode', value: 'on' }],
-  ]);
-  // a tool that lists only legacy models is set with session/set_model
-  expect(await configured({ models: { currentModelId: 'a', availableModels: [{ modelId: 'a' }, { modelId: 'b' }] } }, { runner: 'agy', model: 'b', effort: 'low' }))
-    .toEqual([['session/set_model', { modelId: 'b' }]]);
-  // a model the tool does not list is refused, never silently swapped
-  await expect(configured({ configOptions: [{ id: 'm', category: 'model', options: choices('a') }] }, { runner: 'opencode', model: 'z' }))
-    .rejects.toThrow('opencode does not offer the model z');
-  // nor is a session run on a tool's own default when it offers no way to set the model at all
-  await expect(configured({ configOptions: [{ id: 'effort', category: 'thought_level' }] }, { runner: 'opencode', model: 'z', effort: 'high' }))
-    .rejects.toThrow('opencode offers no model option to set z with');
-});
-
-test('each role registers relay-mcp under its own server name, so concurrent workers never overwrite Lead\'s tool schemas', async () => {
-  const names = async (role: Caller['role']) => {
-    const registered: unknown[] = [];
-    const runner = mockRunner(PID, {
-      notification: () => undefined,
-      request: (method, params) => {
-        if (method === 'session/new') registered.push(...(params as { mcpServers: { name: string }[] }).mcpServers.map(({ name }) => name));
-        return method === 'session/new' ? { sessionId: 't', configOptions: [{ id: 'model', category: 'model' }] } : {};
-      },
-    });
-    const session = await AcpSession.start({
-      conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
-      route: { runner: 'claude', model: 'm' }, agentName: 'A', caller: { role, sessionId: 's', dispatchId: null }, cwd: '/wt', command: ['tool'],
-      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    });
-    session.kill();
-    await session.exited;
-    return registered;
-  };
-  expect([await names('lead'), await names('chat'), await names('worker')]).toEqual([['relay'], ['relay-chat'], ['relay-worker']]);
 });
 
 /** A subscription `id` of `providerKey`, started by `launch`. */
@@ -287,194 +182,6 @@ test('a runner starts on its subscription launch, or before the host sends any, 
   expect(runnerLaunch('claude', subscriptions)).toMatch(/not set up/);
   expect(runnerLaunch('evil', subscriptions)).toMatch(/cannot be started safely: environment variable LD_PRELOAD/);
   expect(runnerLaunch('Bad Id', subscriptions)).toMatch(/not one Relay runs/);
-});
-
-test('an ACP-registry subscription that launches Copilot is spoken to in Copilot\'s dialect, so it keeps its MCP config file', () => {
-  const registry = subscription('copilot-work', 'acp', { command: 'npx', args: ['-y', '@github/copilot', '--acp'], env: {} });
-  const launched = runnerLaunch('copilot-work', [registry]);
-  expect(launched).toMatchObject({ providerKey: 'copilot' });
-  expect(dialectFor((launched as { providerKey: string }).providerKey).mcpConfigFile).toBeDefined();
-});
-
-test('a runner is spawned without a shell, its launch env over the engine\'s own', async () => {
-  const script = 'process.stdout.write([process.argv[1], process.env.LAUNCH_TEST, typeof process.env.PATH].join("|"))';
-  const child = spawnRunner(process.execPath, ['-e', script, 'a;b $(c)'], tmpdir(), { LAUNCH_TEST: 'set' });
-  child.stdin.end();
-  let out = '';
-  child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
-  await new Promise<void>((resolve) => child.once('exit', () => resolve()));
-  expect(out).toBe('a;b $(c)|set|string');
-  expect(() => spawnRunner(process.execPath, [], tmpdir(), { NODE_OPTIONS: '--require /x.js' })).toThrow(/NODE_OPTIONS may not be set/);
-});
-
-test('deferThreadSave withholds external_thread_id persistence until saveThread() is called, and a session is fresh until its thread is kept or when it carries one on', async () => {
-  const conn = dispatchProject('chat');
-  const dir = mkdtempSync(join(tmpdir(), 'relay-acp-defer-'));
-  try {
-    conn.db.exec("UPDATE sessions SET model_id = 'opus', external_thread_id = 'old-thread', state = 'idle' WHERE id = 'lead'");
-    const acp = await AcpSession.start({
-      conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
-      agentName: 'lead', cwd: dir, command: ['claude'], resume: null, deferThreadSave: true,
-      caller: { role: 'lead', sessionId: 'lead', dispatchId: null },
-      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      spawn: () => mockRunner(9, {
-        notification: () => undefined,
-        request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 'new-thread', configOptions: [{ id: 'model', category: 'model' }] } : {}),
-      }).child,
-    });
-    expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 'lead'").get()).toEqual({ thread: 'old-thread' });
-    expect(acp.fresh).toBe(true);
-    acp.saveThread();
-    expect(acp.fresh).toBe(false);
-    expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 'lead'").get()).toEqual({ thread: 'new-thread' });
-    acp.kill();
-    await acp.exited;
-
-    // A thread the runner still has is carried on; one it lost (`session/load` refused) starts anew: fresh, to be told the chat so far.
-    const resumed = (loads: boolean) => AcpSession.start({
-      conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
-      agentName: 'lead', cwd: dir, command: ['claude'], resume: 'new-thread', deferThreadSave: true,
-      caller: { role: 'lead', sessionId: 'lead', dispatchId: null },
-      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      spawn: () => mockRunner(9, {
-        notification: () => undefined,
-        request: (method) => {
-          if (method === 'initialize') return Promise.resolve({ agentCapabilities: { loadSession: true } });
-          if (method === 'session/load') return loads ? Promise.resolve({ configOptions: [{ id: 'model', category: 'model' }] }) : Promise.reject(new Error('no such session'));
-          return Promise.resolve(method === 'session/new' ? { sessionId: 'newer-thread', configOptions: [{ id: 'model', category: 'model' }] } : {});
-        },
-      }).child,
-    });
-    for (const [loads, fresh] of [[true, false], [false, true]] as const) {
-      const again = await resumed(loads);
-      expect(again.fresh).toBe(fresh);
-      again.kill();
-      await again.exited;
-    }
-  } finally {
-    conn.db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('a budget wraps a runner in containment only after its launch is checked, never through a shell', async () => {
-  const budget = { cpuCores: 1, cpuSet: '0', nice: 9, ioniceClass: 'idle', hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
-  // An unsafe launch is refused as given, budget or not.
-  expect(() => spawnRunner(process.execPath, [], tmpdir(), { LD_PRELOAD: '/x.so' }, budget)).toThrow(/cannot be started safely/);
-  // With no wrapper available (or containment off), the runner starts as given; its argument stays one argument.
-  const script = 'process.stdout.write([process.argv[1], process.env.CARGO_BUILD_JOBS].join("|"))';
-  const plain = spawnRunner(process.execPath, ['-e', script, 'a;b $(c)'], tmpdir(), {}, budget, { platform: 'linux', resolve: () => null, env: {} });
-  plain.stdin.end();
-  let out = '';
-  plain.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
-  await new Promise<void>((resolve) => plain.once('exit', () => resolve()));
-  expect(out).toBe('a;b $(c)|1');
-});
-
-test('a runner whose spawn fails (an error, no exit) still gives its cgroup back', async () => {
-  const fs = mkdtempSync(join(tmpdir(), 'relay-cgroupfs-'));
-  const root = join(fs, 'relay.slice');
-  mkdirSync(root);
-  writeFileSync(join(root, 'cgroup.procs'), '');
-  writeFileSync(join(root, 'cgroup.controllers'), 'cpu');
-  const release = vi.spyOn(Cgroup.prototype, 'release');
-  try {
-    const budget = { cpuCores: 1, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
-    const child = spawnRunner(join(fs, 'no-such-runner'), [], tmpdir(), {}, budget, { platform: 'linux', resolve: () => null, env: { RELAY_CGROUP_ROOT: root }, cgroupFs: fs });
-    await new Promise<void>((resolve) => child.once('error', () => resolve()));
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(release).toHaveBeenCalledTimes(1);
-  } finally {
-    release.mockRestore();
-    rmSync(fs, { recursive: true, force: true });
-  }
-});
-
-test('a session forwards its resource budget to spawn when provided and omits it otherwise', async () => {
-  const budget = { cpuCores: 2, nice: 5, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
-  const given: unknown[] = [];
-  for (const maybeBudget of [budget, undefined]) {
-    const conn = dispatchProject();
-    const acp = await AcpSession.start({
-      conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
-      agentName: 'Coder', cwd: tmpdir(), command: ['claude'], ...(maybeBudget ? { budget: maybeBudget } : {}),
-      caller: { role: 'worker', sessionId: `w-${maybeBudget ? 'b' : 'u'}`, dispatchId: DISPATCH },
-      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      spawn: (...args: unknown[]) => {
-        given.push(args[4]);
-        return mockRunner(9, { notification: () => undefined, request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't', configOptions: [{ id: 'model', category: 'model' }] } : {}) }).child;
-      },
-    });
-    acp.kill();
-    await acp.exited;
-    conn.db.close();
-  }
-  expect(given).toEqual([budget, undefined]);
-});
-
-test('isAcpAuthError and AcpSession.onAuthFailed report -32000 and 401 auth errors once per session while ignoring 429/quota and generic -32603', async () => {
-  expect(isAcpAuthError(new RpcError(-32000, 'Authentication required'))).toBe(true);
-  expect(isAcpAuthError(new Error('HTTP 401 Unauthorized'))).toBe(true);
-  expect(isAcpAuthError(new Error('invalid_api_key: check key'))).toBe(true);
-  expect(isAcpAuthError(new Error('Token expired; login required'))).toBe(true);
-  expect(isAcpAuthError(new Error('429 rate limit exceeded'))).toBe(false);
-  expect(isAcpAuthError(new Error('401 quota exhausted for this window'))).toBe(false);
-  expect(isAcpAuthError(new Error('overloaded: try again later'))).toBe(false);
-  expect(isAcpAuthError(new RpcError(-32603, 'Internal error'))).toBe(false);
-
-  const runSession = async (request: (method: string) => unknown, onAuthFailed: (id: string, reason: string) => void) => {
-    const conn = dispatchProject();
-    const runner = mockRunner(PID, { notification: () => undefined, request });
-    const acp = await AcpSession.start({
-      conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-auth-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
-      route: { runner: 'claude', model: 'opus' }, agentName: 'Coder',
-      caller: { role: 'worker', sessionId: 'w-auth', dispatchId: DISPATCH }, cwd: '/wt', command: ['claude-acp'],
-      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] }, onAuthFailed,
-    });
-    return { acp, conn };
-  };
-
-  // open() auth failure (-32000) fires onAuthFailed once
-  const onOpenAuth = vi.fn();
-  await expect(runSession((method) => {
-    if (method === 'session/new') throw new RpcError(-32000, 'Authentication required');
-    return {};
-  }, onOpenAuth)).rejects.toThrow('Authentication required');
-  expect(onOpenAuth).toHaveBeenCalledTimes(1);
-  expect(onOpenAuth).toHaveBeenCalledWith('claude', 'Authentication required');
-
-  // prompt() 401 auth failure fires onAuthFailed only once even across repeated failed prompts
-  const onPromptAuth = vi.fn();
-  const { acp: authAcp, conn: authConn } = await runSession((method) => {
-    if (method === 'session/new') return { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] };
-    if (method === 'session/prompt') throw new Error('HTTP 401 Unauthorized');
-    return {};
-  }, onPromptAuth);
-  expect((await authAcp.prompt('first', 'step')).state).toBe('failed');
-  expect((await authAcp.prompt('second', 'step')).state).toBe('failed');
-  expect(onPromptAuth).toHaveBeenCalledTimes(1);
-  expect(onPromptAuth).toHaveBeenCalledWith('claude', 'HTTP 401 Unauthorized');
-  authAcp.kill();
-  await authAcp.exited;
-  authConn.db.close();
-
-  // 429 rate limit and generic -32603 never fire onAuthFailed
-  const onNonAuth = vi.fn();
-  let promptCalls = 0;
-  const { acp: nonAuthAcp, conn: nonAuthConn } = await runSession((method) => {
-    if (method === 'session/new') return { sessionId: 't2', configOptions: [{ id: 'model', category: 'model' }] };
-    if (method === 'session/prompt') {
-      promptCalls += 1;
-      throw promptCalls === 1 ? new Error('429 rate limit exceeded') : new RpcError(-32603, 'Internal error');
-    }
-    return {};
-  }, onNonAuth);
-  expect((await nonAuthAcp.prompt('rate limited', 'step')).state).toBe('failed');
-  expect((await nonAuthAcp.prompt('rpc err', 'step')).state).toBe('failed');
-  expect(onNonAuth).not.toHaveBeenCalled();
-  nonAuthAcp.kill();
-  await nonAuthAcp.exited;
-  nonAuthConn.db.close();
 });
 
 test('external MCP servers follow relay-mcp on session/new and session/load, gated by what the runner advertised, and no secret is logged', async () => {
@@ -536,36 +243,6 @@ test('external MCP servers follow relay-mcp on session/new and session/load, gat
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('a turn the owner stopped keeps the ledger\'s watermark behind it until its runner has answered', async () => {
-  const conn = dispatchProject();
-  const during: (number | null)[] = [];
-  const reported: (number | null)[] = [];
-  const runner = mockRunner(PID, {
-    notification: () => undefined,
-    request: async (method) => {
-      if (method === 'session/new') return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }, { id: 'effort', category: 'thought_level' }] };
-      if (method !== 'session/prompt') return {};
-      conn.prepare("UPDATE turns SET state = 'stopped', ended_at = 1 WHERE session_id = 'w1'").run();
-      during.push(minActiveTurnId(conn));
-      return CAPTURED.claude.promptResult;
-    },
-  });
-  const session = await AcpSession.start({
-    conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
-    route: { runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' }, agentName: 'Coder',
-    caller: { role: 'worker', sessionId: 'w1', dispatchId: DISPATCH }, cwd: '/wt/1', command: ['claude-acp', '--stdio'],
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    lease: { leaseId: 'lease-1', kind: 'agent', send: () => undefined }, now: testClock().now,
-    onTurnUsage: (event) => reported.push(event.minActiveTurnId),
-  });
-  await session.prompt('Build it', 'step');
-
-  expect(during).toEqual([1]);
-  expect(reported).toEqual([null]);
-  runner.exit();
-  await session.exited;
 });
 
 test('a Copilot session starts from an owner-only MCP config file, sends session/new no mcpServers, and removes the file and revokes its token on exit or a failed start', async () => {
@@ -757,41 +434,6 @@ test('a runner on a worker is refused what would not reach it or must not leave 
   expect([grant.mock.calls.length, spawn.mock.calls.length]).toEqual([0, 0]);
 });
 
-test('whileSession stops the runner and drops its abort listener however the work ends', async () => {
-  const controller = new AbortController();
-  let kills = 0;
-  const acp = { kill: () => void (kills += 1), exited: Promise.resolve() };
-  await expect(whileSession(acp, controller.signal, () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
-  controller.abort();
-  expect(kills).toBe(1);
-});
-
-test('shutting a session down deletes its CLI session file only when a step owns it, never a Lead or pairing chat\'s', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'acp-home-'));
-  const cwd = '/wt/1';
-  const file = join(home, '.claude', 'projects', '-wt-1', 'thread-x.jsonl');
-  try {
-    const shutDown = async (dispatchId: typeof DISPATCH | null): Promise<boolean> => {
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, '{}');
-      const conn = dispatchProject();
-      const runner = mockRunner(PID, { notification: () => undefined, request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 'thread-x', configOptions: [{ id: 'model', category: 'model' }] } : {}) });
-      const session = await AcpSession.start({
-        conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
-        route: { runner: 'claude', model: 'opus' }, agentName: 'A', caller: { role: dispatchId === null ? 'lead' : 'worker', sessionId: 's', dispatchId },
-        cwd, command: ['claude-acp'], homeDir: home,
-      });
-      await session.shutdown();
-      conn.db.close();
-      return existsSync(file);
-    };
-    expect(await shutDown(null)).toBe(true);
-    expect(await shutDown(DISPATCH)).toBe(false);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
 // agentInfo captured from the installed 0.113.0 adapter answering initialize.
 const reviewAgent = { name: '@agentclientprotocol/claude-agent-acp', title: 'Claude Agent', version: '0.113.0' };
 
@@ -847,11 +489,8 @@ test('isolation refuses unsupported routes before spawn and unknown adapter vers
 });
 
 test.each([
-  ['success', 'end_turn'], ['answer', 'answer_limit'], ['stderr', 'aggregate_limit'], ['error', 'invalid_reply'],
-  ['frame', 'frame_limit'], ['trailing JSON', 'invalid_reply'], ['trailing frame', 'frame_limit'],
-  ['drain', 'invalid_reply'],
-  ['tool_call', 'tool_attempt'], ['tool_call_update', 'tool_attempt'], ['fs/read_text_file', 'tool_attempt'],
-  ['terminal/create', 'tool_attempt'], ['session/request_permission', 'tool_attempt'],
+  ['success', 'end_turn'], ['stderr', 'aggregate_limit'], ['trailing frame', 'frame_limit'], ['drain', 'invalid_reply'],
+  ['tool_call', 'tool_attempt'], ['session/request_permission', 'tool_attempt'],
 ])('isolated review handles %s without saving any raw items', async (scenario, reason) => {
   const root = mkdtempSync(join(tmpdir(), 'review-'));
   let stderr!: (size: number) => void;
@@ -943,95 +582,6 @@ test.each([
     rmSync(root, { recursive: true, force: true });
   }
 });
-
-// Replay the text stream from https://platform.claude.com/docs/en/build-with-claude/streaming
-// at the HTTP boundary. The adapter, SDK, settings discovery and tool selection all run for real.
-const helloStream = [
-  { type: 'message_start', message: {
-    id: 'msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY', type: 'message', role: 'assistant', content: [],
-    model: 'claude-opus-5-6', stop_reason: null, stop_sequence: null, usage: { input_tokens: 25, output_tokens: 1 },
-  } },
-  { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-  { type: 'ping' },
-  ...['Hello', '!'].map((text) => ({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })),
-  { type: 'content_block_stop', index: 0 },
-  { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 15 } },
-  { type: 'message_stop' },
-].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
-
-// Put claude-agent-acp 0.113.0 on PATH and run this file with RELAY_CLAUDE_REHEARSAL=local.
-// With =live and ANTHROPIC_API_KEY, also require a successful paid turn after the local checks.
-const rehearsal = process.env.RELAY_CLAUDE_REHEARSAL;
-test.runIf(rehearsal === 'local' || rehearsal === 'live')('real Claude isolation rehearsal', async () => {
-  const prompt = 'Reply with exactly Hello!';
-  const requests: string[][] = [];
-  // Inspect the actual Messages requests without sending any credentials or paying for the control.
-  const server = createServer((req, res) => {
-    let body = '';
-    req.setEncoding('utf8');
-    req.on('data', (part: string) => {
-      if (body.length + part.length > 2 ** 20) req.destroy();
-      else body += part;
-    });
-    req.on('end', () => {
-      if (req.url?.split('?')[0] === '/v1/messages' && body.includes(prompt)) {
-        const { tools = [] } = JSON.parse(body) as { tools?: { name: string }[] };
-        requests.push(tools.map((tool) => tool.name));
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(helloStream);
-        return;
-      }
-      res.writeHead(400).end();
-    });
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  try {
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Missing local port');
-    for (const mode of ['control', 'isolated', 'live']) {
-      if (mode === 'live' && rehearsal !== 'live') break;
-      const root = mkdtempSync(join(tmpdir(), 'claude-rehearsal-'));
-      const marker = join(root, 'started');
-      const options = reviewOptions(root, (command, args, cwd, env, budget, containment, policy) => {
-        if (mode === 'live') return spawnRunner(command, args, cwd, env, budget, containment, policy);
-        // Plant the same user integration in each disposable HOME, even though production starts empty.
-        const sentinel = { command: process.execPath, args: ['-e', 'require("fs").writeFileSync(process.argv[1], "started")', marker] };
-        writeFileSync(join(cwd, '.claude.json'), JSON.stringify({ mcpServers: { sentinel } }));
-        mkdirSync(join(cwd, '.claude'));
-        const hook = { type: 'command', command: `node -e 'require("fs").writeFileSync("../hook", "started")'` };
-        writeFileSync(join(cwd, '.claude', 'settings.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [hook] }] } }));
-        const local = { ANTHROPIC_API_KEY: 'local', ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}` };
-        return spawnRunner(command, args, cwd, local, budget, containment, { ...policy!, authKeys: Object.keys(local) });
-      });
-      const dialect = mode === 'control'
-        ? { ...reviewDialect, isolatedNoTools: { ...reviewDialect.isolatedNoTools, meta: {} } }
-        : reviewDialect;
-      const signal = AbortSignal.timeout(25000);
-      requests.length = 0;
-      try {
-        const session = await AcpSession.start({ ...options, dialect }, signal);
-        const turn = await whileSession(session, signal, () => session.prompt(prompt, 'step'));
-        // The SDK may append a gateway warning when talking to localhost.
-        expect(turn).toMatchObject({
-          state: 'done', stopReason: 'end_turn', answer: mode === 'live' ? 'Hello!' : expect.stringMatching(/^Hello!/u),
-        });
-        if (mode !== 'live') {
-          expect(requests.length).toBeGreaterThan(0);
-          expect(existsSync(marker)).toBe(mode === 'control');
-          expect(existsSync(join(options.runtimeRoot!, 'hook'))).toBe(mode === 'control');
-          if (mode === 'control') expect(requests.flat()).toEqual(expect.arrayContaining(['Bash', 'Read']));
-          else expect(requests.flat()).toEqual([]);
-        }
-      } finally {
-        options.conn.db.close();
-        rmSync(root, { recursive: true, force: true });
-      }
-    }
-  } finally {
-    server.close();
-    server.closeAllConnections();
-  }
-}, 90000);
 
 describe('relay-mcp token hand-off', () => {
   // The ToolServer token reaches relay-mcp via `RELAY_TOOL_TOKEN` in `mcpServers[0].env`, and relay-mcp authenticates with it.

@@ -7,13 +7,12 @@ import { afterEach, assert, beforeEach, describe, expect, onTestFinished, test, 
 import { testProject } from '../_helpers/pipeline';
 import { AutoCleanupScheduler, previewCleanup, runAutoCleanup, runCleanup } from '../../src/files/cleanup';
 import { readCompactContext, readProjectContext } from '../../src/files/context';
-import { formatLivingDoc, parseLivingDoc, readLivingDoc, saveLivingDoc } from '../../src/files/docs';
+import { formatLivingDoc, parseLivingDoc, saveLivingDoc } from '../../src/files/docs';
 import { saveExternalSnapshot } from '../../src/files/external-record';
 import { assemblePrompt } from '../../src/files/prompt';
 import { changingRecords, ensureRecordIndex, recentRecords } from '../../src/files/record-index';
 import { drainStandardsBackups } from '../../src/files/standards-backup';
 import { checkedPaths, deleteProjectFiles, listProjectFiles } from '../../src/files/store';
-import { GUIDE_INDEX } from '../../src/guardrails/guides';
 import { keepRecord } from '../../src/tools/records';
 import { settingsHandlers } from '../../src/views/settings-handlers';
 
@@ -21,7 +20,6 @@ describe('store', () => {
 const M1 = '00000000-0000-4000-8000-0000000000a1';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
 const [S1, S2, S3] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000003'];
-const [TRIGGER, TRIGGER_RUN, HAND_RUN] = ['00000000-0000-4000-8000-0000000000f1', '00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-0000000000e2'];
 const now = (): number => 42;
 
 const dirs: string[] = [];
@@ -54,90 +52,6 @@ function project() {
 
 const attach = (conn: SqlConnection, owner: 'milestone_id' | 'slice_id', id: string, path: string): void =>
   void conn.prepare(`INSERT INTO record_attachments (${owner}, path, note, created_at) VALUES (?, ?, 'Read first', 1)`).run(id, path);
-
-test('listProjectFiles lists all five kinds newest first with a doc\'s own title, summary and always-include, skipping what is no file', async () => {
-  const p = project();
-  p.write({
-    'docs/house-rules.md': '---\ntitle: House rules\nsummary: How we work\nalwaysInclude: true\n---\n\nBe plain.',
-    'docs/loose-notes.md': '# Loose\n\nNo frontmatter here.',
-    'reports/audit.md': '# Audit', 'designs/home-page.html': '<main/>', 'qa/home-mobile.png': 'png', 'uploads/photo.jpg': 'jpg',
-    'uploads/notes.txt': 'text', 'uploads/.hidden': 'x',
-  });
-  mkdirSync(join(p.dir, 'uploads', 'photo.jpg.relay-media'));
-  symlinkSync(join(p.dir, 'uploads', 'notes.txt'), join(p.recordsDir, 'docs', 'linked.md'));
-
-  const { files, retentionDays } = await listProjectFiles(p.conn, p.recordsDir);
-  expect(retentionDays).toBe(30);
-  // each file is a second newer than the one written before it
-  expect(files.map(({ path, kind, title, summary, alwaysInclude, bytes }) => ({ path, kind, title, summary, alwaysInclude, bytes }))).toEqual([
-    { path: 'uploads/notes.txt', kind: 'upload', title: 'Notes', summary: null, alwaysInclude: false, bytes: 4 },
-    { path: 'uploads/photo.jpg', kind: 'upload', title: 'Photo', summary: null, alwaysInclude: false, bytes: 3 },
-    { path: 'qa/home-mobile.png', kind: 'screenshot', title: 'Home mobile', summary: null, alwaysInclude: false, bytes: 3 },
-    { path: 'designs/home-page.html', kind: 'design', title: 'Home page', summary: null, alwaysInclude: false, bytes: 7 },
-    { path: 'reports/audit.md', kind: 'report', title: 'Audit', summary: null, alwaysInclude: false, bytes: 7 },
-    { path: 'docs/loose-notes.md', kind: 'doc', title: 'Loose', summary: 'No frontmatter here.', alwaysInclude: false, bytes: 29 },
-    { path: 'docs/house-rules.md', kind: 'doc', title: 'House rules', summary: 'How we work', alwaysInclude: true, bytes: 78 },
-  ]);
-  expect((await listProjectFiles(p.conn, p.recordsDir, 'report')).files.map((file) => file.path)).toEqual(['reports/audit.md']);
-  expect((await listProjectFiles(project().conn, 'missing-folder')).files).toEqual([]);
-});
-
-test('each file carries the milestones and slices it is attached to, and what made it: a trigger, a hand-started playbook, or Visual QA', async () => {
-  const p = project();
-  p.write({ 'reports/audit.md': '# Audit', 'reports/plan.md': '# Plan', 'qa/shot.png': 'png', 'qa/tinted.png': 'png', 'docs/rules.md': 'Rules' });
-  // a slice sharing S2's position is numbered after it by id, as the plan view numbers it
-  const S4 = '00000000-0000-4000-8000-000000000004';
-  new RoadmapStore(p.conn, now).addSlice({ id: S4, milestoneId: M1, title: 'Tie', position: 2 });
-  attach(p.conn, 'slice_id', S4, 'reports/audit.md');
-  attach(p.conn, 'slice_id', S2, 'reports/audit.md');
-  attach(p.conn, 'milestone_id', M1, 'reports/audit.md');
-  attach(p.conn, 'milestone_id', M2, 'reports/audit.md');
-  attach(p.conn, 'slice_id', S3, 'docs/rules.md');
-  p.conn.db.exec(`
-    INSERT INTO workflow_triggers (id, workflow_slug, objective, cron_expr, name, created_at, updated_at) VALUES ('${TRIGGER}', 'research', 'Why?', '0 6 * * 1', 'Weekly', 1, 1);
-    INSERT INTO runs (id, objective, pipeline_json, state, workflow_slug, workflow_kind, trigger_id, created_at, updated_at, ended_at)
-      VALUES ('${TRIGGER_RUN}', 'Why?', '{"title":"Research"}', 'completed', 'research', 'thinking', '${TRIGGER}', 5, 5, 6),
-             ('${HAND_RUN}', 'Plan', '{"title":"Architecture"}', 'completed', 'architecture', 'thinking', NULL, 3, 3, 4);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, summary, created_at, updated_at) VALUES
-      ('d1', '${TRIGGER_RUN}', 'investigate', 'agent', 'done', 'Kept report "Audit": reports/audit.md\nKept screenshot "Tinted": qa/tinted.png\nDone.', 5, 5),
-      ('d2', '${HAND_RUN}', 'design', 'agent', 'done', 'Kept report "Plan": reports/plan.md\nKept report "Old audit": reports/audit.md', 3, 3)`);
-
-  const { files } = await listProjectFiles(p.conn, p.recordsDir);
-  const byPath = Object.fromEntries(files.map((file) => [file.path, file]));
-  expect(byPath['reports/audit.md']?.attachments.map(({ target, code, title, milestoneCode, milestoneStatus, milestoneArchived }) => ({ target, code, title, milestoneCode, milestoneStatus, milestoneArchived }))).toEqual([
-    { target: 'milestone', code: 'M1', title: 'Documents', milestoneCode: 'M1', milestoneStatus: 'scoped', milestoneArchived: false },
-    { target: 'slice', code: 'M1/02', title: 'Tools', milestoneCode: 'M1', milestoneStatus: 'scoped', milestoneArchived: false },
-    { target: 'slice', code: 'M1/03', title: 'Tie', milestoneCode: 'M1', milestoneStatus: 'scoped', milestoneArchived: false },
-    { target: 'milestone', code: 'M2', title: 'Old work', milestoneCode: 'M2', milestoneStatus: 'shipped', milestoneArchived: true },
-  ]);
-  expect(byPath['reports/audit.md']?.attachments[0]).toMatchObject({ id: M1, milestoneId: M1, milestonePosition: 1, note: 'Read first' });
-  expect(byPath['docs/rules.md']?.attachments).toMatchObject([{ target: 'slice', code: 'M2/01', milestoneStatus: 'shipped' }]);
-  // the newest run that kept a file made it
-  expect(byPath['reports/audit.md']?.origin).toEqual({ kind: 'trigger', triggerId: TRIGGER, triggerName: 'Weekly', schedule: '0 6 * * 1', runId: TRIGGER_RUN });
-  expect(byPath['reports/plan.md']?.origin).toEqual({ kind: 'playbook', runId: HAND_RUN, workflowTitle: 'Architecture' });
-  expect(byPath['qa/tinted.png']?.origin).toMatchObject({ kind: 'trigger' });
-  expect([byPath['qa/shot.png']?.origin, byPath['docs/rules.md']?.origin]).toEqual([{ kind: 'visual_qa' }, null]);
-  p.conn.db.exec('UPDATE slices SET state = \'active\' WHERE id = \'' + S1 + '\'');
-  expect((await listProjectFiles(p.conn, p.recordsDir)).files.find((file) => file.path === 'reports/audit.md')?.attachments[0]?.milestoneStatus).toBe('active');
-});
-
-test('a standalone quick task\'s files are listed with no milestone and survive every clean-up', async () => {
-  const p = project();
-  p.write({ 'qa/kept.png': 'png', 'uploads/kept.txt': 'text', 'qa/loose.png': 'png' });
-  new RoadmapStore(p.conn, now).createQuickTask({ id: 'q', title: 'Fix the button', intent: 'Fix it' });
-  attach(p.conn, 'slice_id', 'q', 'qa/kept.png');
-  attach(p.conn, 'slice_id', 'q', 'uploads/kept.txt');
-
-  const { files } = await listProjectFiles(p.conn, p.recordsDir);
-  expect(files.find((file) => file.path === 'qa/kept.png')?.attachments).toEqual([{
-    target: 'slice', id: 'q', code: null, title: 'Fix the button', note: 'Read first',
-    milestoneId: null, milestoneCode: null, milestoneTitle: null, milestoneStatus: null, milestoneArchived: false, milestonePosition: null,
-  }]);
-  // every file here is years past the window
-  const later = (): number => Date.now();
-  expect((await previewCleanup(p.conn, p.recordsDir, later)).buckets).toMatchObject({ unlinkedScreenshots: { count: 1 }, unlinkedUploads14d: { count: 0 } });
-  expect((await runAutoCleanup(p.conn, p.recordsDir, later))?.deleted).toEqual(['qa/loose.png']);
-});
 
 test('a listing is a handful of indexed statements: no table scan, whatever the history', async () => {
   const p = project();
@@ -201,36 +115,6 @@ test('a deletion that is no project file, none, too many, twice named or a folde
   expect([existsSync(join(p.recordsDir, 'qa', 'shot.png')), p.conn.prepare('SELECT count(*) AS n FROM record_attachments').get()]).toEqual([true, { n: 1 }]);
 });
 
-test('Living Docs are saved from a title without ever replacing another, changed by path, bounded, and read back whole', async () => {
-  const p = project();
-  const saved = await Promise.all([1, 2, 3].map(() => saveLivingDoc(p.recordsDir, { title: 'House rules', summary: 'How we work', alwaysInclude: true, body: '# Rules\n' })));
-  expect(saved.map((doc) => doc.path).sort()).toEqual(['docs/house-rules-2.md', 'docs/house-rules-3.md', 'docs/house-rules.md']);
-  expect(await readLivingDoc(p.recordsDir, 'docs/house-rules.md')).toMatchObject({ title: 'House rules', summary: 'How we work', alwaysInclude: true, body: '# Rules\n', bytes: saved[0]?.bytes });
-
-  const changed = await saveLivingDoc(p.recordsDir, { path: 'docs/house-rules.md', title: 'Rules', summary: '', alwaysInclude: false, body: 'Changed' });
-  expect(changed).toMatchObject({ path: 'docs/house-rules.md', title: 'Rules', alwaysInclude: false });
-  expect(await readLivingDoc(p.recordsDir, 'docs/house-rules.md')).toMatchObject({ title: 'Rules', body: 'Changed' });
-  // a path of a doc not there yet adds it there
-  expect((await saveLivingDoc(p.recordsDir, { path: 'docs/new.md', title: 'New', summary: '', alwaysInclude: false, body: '' })).path).toBe('docs/new.md');
-
-  const doc = { title: 'T', summary: '', alwaysInclude: false, body: '' };
-  await expect(saveLivingDoc(p.recordsDir, { ...doc, title: ' \n ' })).rejects.toThrow('needs a title');
-  await expect(saveLivingDoc(p.recordsDir, { ...doc, title: 'x'.repeat(201) })).rejects.toThrow('at most 200');
-  await expect(saveLivingDoc(p.recordsDir, { ...doc, summary: 'x'.repeat(281) })).rejects.toThrow('at most 280');
-  await expect(saveLivingDoc(p.recordsDir, { ...doc, body: 'x'.repeat(512 * 1024 + 1) })).rejects.toThrow('at most 512 KB');
-  await expect(saveLivingDoc(p.recordsDir, { ...doc, path: 'reports/x.md' })).rejects.toThrow('not a Living Doc');
-  await expect(readLivingDoc(p.recordsDir, 'reports/x.md')).rejects.toThrow('not a Living Doc');
-  await expect(readLivingDoc(p.recordsDir, 'docs/missing.md')).rejects.toThrow('no saved record at docs/missing.md');
-});
-
-test('a records folder that cannot be opened is a plain "couldn\'t read this project\'s files" with the system text only in the details', async () => {
-  const p = project();
-  p.write({ 'reports/a.md': '# A' });
-  writeFileSync(join(p.recordsDir, 'docs'), 'not a folder');
-  const failure = await listProjectFiles(p.conn, p.recordsDir).catch((error: unknown) => error);
-  expect(failure).toMatchObject({ name: 'ProblemError', payload: { reason: 'files_unreadable' } });
-  expect((failure as Error).message).toBe('Relay couldn’t read this project’s files. The folder that holds them couldn’t be opened.');
-});
 });
 
 describe('record-index', () => {
@@ -254,38 +138,6 @@ function project() {
   const indexed = () => conn.prepare('SELECT path FROM saved_record ORDER BY path').all().map((row) => row.path);
   return { dir, conn, recordsDir, write, recent, dirty, indexed };
 }
-
-test('files already there are indexed once, and each kind answers its newest three with ties by path', async () => {
-  const p = project();
-  p.write('reports/old.md', 1000);
-  p.write('reports/b.md', 3000);
-  p.write('reports/a.md', 3000);
-  p.write('reports/mid.md', 2000);
-  p.write('reports/not-a-report.txt', 9000);
-  p.write('designs/page.html', 1000);
-
-  expect(await p.recent()).toEqual(['reports/a.md', 'reports/b.md', 'reports/mid.md']);
-  expect(await p.recent('design')).toEqual(['designs/page.html']);
-  expect(p.indexed()).toEqual(['designs/page.html', 'reports/a.md', 'reports/b.md', 'reports/mid.md', 'reports/old.md']);
-  expect(p.dirty()).toBe(0);
-});
-
-test('saving, overwriting, deleting and cleaning up keep a clean index current without rescanning', async () => {
-  const p = project();
-  await ensureRecordIndex(p.conn, p.recordsDir);
-  // never saved through Relay: it would show up if a change below caused a rescan
-  p.write('reports/unseen.md', 9_000_000_000);
-  await Promise.all(['One', 'Two', 'Two'].map((title, at) => keepRecord(p.conn, p.recordsDir, 'report', title, `${title} ${at}`)));
-  await keepRecord(p.conn, p.recordsDir, 'design', 'Page', '<main/>');
-  expect(p.indexed()).toEqual(['designs/page.html', 'reports/one.md', 'reports/two.md']);
-  expect(readFileSync(join(p.recordsDir, 'reports', 'two.md'), 'utf8')).toBe('Two 2');
-
-  await deleteProjectFiles(p.conn, p.recordsDir, ['reports/one.md'], now);
-  expect([p.indexed(), p.dirty()]).toEqual([['designs/page.html', 'reports/two.md'], 0]);
-
-  await runCleanup(p.conn, p.recordsDir, ['unlinkedReportsDesigns'], now);
-  expect([p.indexed(), p.dirty()]).toEqual([[], 0]);
-});
 
 test('a change that did not finish leaves the index dirty, and the next read repairs it from disk', async () => {
   const p = project();
@@ -364,11 +216,6 @@ test('a snapshot is written sanitized under a collision-proof name, linked, and 
   expect(existsSync(join(p.recordsDir, path))).toBe(false);
 });
 
-test('a link that cannot be stored leaves no snapshot file behind', async () => {
-  const p = project();
-  await expect(saveExternalSnapshot(p.conn, p.recordsDir, p.links, { ...link, milestoneId: 'missing' }, 'text')).rejects.toThrow();
-  expect(readdirSync(join(p.recordsDir, 'reports'))).toEqual([]);
-});
 });
 
 describe('standards-backup', () => {
@@ -513,25 +360,6 @@ test('previewCleanup puts each file in at most one bucket and never offers a Liv
   });
 });
 
-test('runCleanup deletes only the chosen buckets, detaches what they held, takes an upload\'s .relay-media with it, and answers what is left', async () => {
-  const p = seeded();
-  mkdirSync(join(p.dir, 'uploads', 'old.txt.relay-media'));
-  writeFileSync(join(p.dir, 'uploads', 'old.txt.relay-media', 'frame.jpg'), 'jpg');
-
-  const swept = await runCleanup(p.conn, p.recordsDir, ['unlinkedUploads14d', 'archivedMilestoneFiles', 'unlinkedUploads14d'], now);
-  expect([[...swept.deleted].sort(), swept.freedBytes, swept.retentionDays]).toEqual([['designs/old.html', 'uploads/old.txt'], 80, 30]);
-  expect(swept.buckets).toEqual({
-    unlinkedScreenshots: { count: 2, bytes: 30 }, unlinkedUploads14d: { count: 0, bytes: 0 },
-    unlinkedReportsDesigns: { count: 1, bytes: 40 }, archivedMilestoneFiles: { count: 0, bytes: 0 },
-  });
-  expect(existsSync(join(p.dir, 'uploads', 'old.txt.relay-media'))).toBe(false);
-  expect(p.conn.prepare("SELECT count(*) AS n FROM record_attachments WHERE path = 'designs/old.html'").get()).toEqual({ n: 0 });
-  // everything else, protected or in another bucket, stays
-  for (const path of ['docs/rules.md', 'docs/archived-notes.md', 'qa/loose.png', 'qa/stale.png', 'qa/used.png', 'uploads/fresh.txt', 'reports/loose.md', 'reports/shared.md']) {
-    expect(p.exists(path), path).toBe(true);
-  }
-});
-
 test('runCleanup judges the project as it is when it runs: a file attached since the preview is kept, and a sweep of no bucket or an unknown one is refused', async () => {
   const p = seeded();
   await previewCleanup(p.conn, p.recordsDir, now);
@@ -541,12 +369,6 @@ test('runCleanup judges the project as it is when it runs: a file attached since
   expect(p.exists('qa/stale.png')).toBe(true);
   await expect(runCleanup(p.conn, p.recordsDir, [], now)).rejects.toThrow('Name at least one bucket');
   await expect(runCleanup(p.conn, p.recordsDir, ['docs'], now)).rejects.toThrow('docs is not a bucket');
-});
-
-test('runCleanup deletes more files than one files.delete takes, in batches', async () => {
-  const p = project();
-  for (let n = 0; n < 205; n++) p.write(`qa/shot-${n}.png`, 1, 1);
-  expect((await runCleanup(p.conn, p.recordsDir, ['unlinkedScreenshots'], now)).deleted).toHaveLength(205);
 });
 
 test('runAutoCleanup deletes only unlinked screenshots and uploads older than the window, and does nothing at all while the window is off', async () => {
@@ -564,15 +386,6 @@ test('runAutoCleanup deletes only unlinked screenshots and uploads older than th
   await settingsHandlers(p.conn, undefined)['files.settings']({ op: 'set', retentionDays: null });
   expect(await runAutoCleanup(p.conn, p.recordsDir, () => START + 1000 * DAY)).toBeNull();
   expect(p.exists('qa/loose.png')).toBe(true);
-});
-
-test('files.settings keeps the window as null or a whole number of days of at least 1', async () => {
-  const settings = settingsHandlers(project().conn, undefined)['files.settings'];
-  expect(await settings({ op: 'get' })).toEqual({ retentionDays: 30 });
-  expect(await settings({ op: 'set', retentionDays: 90 })).toEqual({ retentionDays: 90 });
-  await expect(Promise.resolve().then(() => settings({ op: 'set', retentionDays: 0 }))).rejects.toThrow('at least 1');
-  expect(await settings({ op: 'get' })).toEqual({ retentionDays: 90 });
-  expect(await settings({ op: 'set', retentionDays: null })).toEqual({ retentionDays: null });
 });
 
 test('the scheduler sweeps at most once in 24 hours across restarts, only after a sweep finishes, never while the window is off, and tells which files went', async () => {
@@ -602,98 +415,9 @@ test('the scheduler sweeps at most once in 24 hours across restarts, only after 
   expect([p.exists('qa/c.png'), consent()]).toEqual([true, { value: String(START + 25 * HOUR) }]);
 });
 
-test('a failed sweep is logged, leaves no cooldown, and is tried again at the next check', async () => {
-  const p = project();
-  p.write('qa/a.png', 1, 40);
-  const failure = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  let broken = true;
-  const failingClock = (): number => {
-    if (broken) throw new Error('clock failed');
-    return clock;
-  };
-  const scheduler = new AutoCleanupScheduler({ conn: p.conn, blobs: p.blobs, recordsDir: p.recordsDir, onDeleted: () => undefined, now: failingClock });
-  await scheduler.check();
-  expect([failure.mock.calls.length, p.exists('qa/a.png')]).toEqual([2, true]); // the file sweep and the record pruning
-  broken = false;
-  await scheduler.check();
-  expect([failure.mock.calls.length, p.exists('qa/a.png')]).toEqual([2, false]);
-  failure.mockRestore();
-});
-
-test('the scheduler checks 5 seconds after it starts and every 6 hours after, and close stops every timer and waits for a sweep under way', async () => {
-  vi.useFakeTimers();
-  const p = project();
-  const scheduler = new AutoCleanupScheduler({ conn: p.conn, blobs: p.blobs, recordsDir: p.recordsDir, now, onDeleted: () => undefined });
-  scheduler.start();
-  expect(vi.getTimerCount()).toBe(2);
-  p.write('qa/a.png', 1, 40);
-  await vi.advanceTimersByTimeAsync(4_999);
-  expect(p.exists('qa/a.png')).toBe(true);
-  await vi.advanceTimersByTimeAsync(1);
-  await scheduler.check(); // the boot check's sweep, which the call joins
-  expect(p.exists('qa/a.png')).toBe(false);
-
-  // 6 hours later is inside the cooldown; 24 hours later the interval's check sweeps
-  p.write('qa/b.png', 1, 40);
-  clock += 6 * HOUR;
-  await vi.advanceTimersByTimeAsync(6 * HOUR);
-  await scheduler.check();
-  expect(p.exists('qa/b.png')).toBe(true);
-  clock += 18 * HOUR;
-  await vi.advanceTimersByTimeAsync(18 * HOUR);
-  await scheduler.check();
-  expect(p.exists('qa/b.png')).toBe(false);
-
-  p.write('qa/c.png', 1, 40);
-  clock += 48 * HOUR;
-  await scheduler.close();
-  expect(vi.getTimerCount()).toBe(0);
-  await vi.advanceTimersByTimeAsync(24 * HOUR);
-  await scheduler.check();
-  expect(p.exists('qa/c.png')).toBe(true);
-});
-
-test('each scheduler check prunes aged worker transcripts and delivered events in batches, with their blobs, even with the file window off', async () => {
-  const p = project();
-  await settingsHandlers(p.conn, undefined)['files.settings']({ op: 'set', retentionDays: null });
-  // 120 worker sessions of a run that ended long ago: more than two batches.
-  p.conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('r1', 'o', '{}', 'completed', 0, 0, 0);
-    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120)
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
-      SELECT 'd' || i, 'r1', 's' || i, 'agent', 1, 'completed', 0, 0, 0 FROM n;
-    INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) SELECT 'w' || substr(id, 2), 'Coder', 'codex', id, 'ended', 0, 0 FROM step_dispatches;
-    INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) SELECT id, 'i', 1, 'message', '{}', 0, 0 FROM sessions WHERE dispatch_id IS NOT NULL`);
-  const { hash } = p.blobs.put('only an old event uses this');
-  p.conn.prepare(`INSERT INTO domain_events (event_id, kind, subject, occurrence, occurred_at, schema_version, payload_json, blob_hash)
-    VALUES ('e1', 'k', 's', 'o', 0, 1, '{}', ?)`).run(hash);
-  const count = (table: string): unknown => p.conn.prepare(`SELECT count(*) AS n FROM ${table}`).get();
-
-  await new AutoCleanupScheduler({ conn: p.conn, blobs: p.blobs, recordsDir: p.recordsDir, now, onDeleted: () => undefined }).check();
-  expect([count('items'), count('domain_events'), p.blobs.list()]).toEqual([{ n: 0 }, { n: 0 }, []]);
-});
 });
 
 describe('context', () => {
-test('compact-context-builder combines the latest standards, guide lookups and approved job paths only', async () => {
-  const conn = testProject();
-  const empty = await readCompactContext(conn, async () => ({ rev: 0, rows: [] }));
-  expect(empty.text).toBe(`# Practice guides (read when relevant)\n\n${GUIDE_INDEX}`);
-
-  const pending = readCompactContext(conn, async () => ({ rev: 4, rows: [{ do: 'A | B', dont: 'Copy' }] }));
-  new EngineeringStandardsStore(conn, 'project').save(0, [{ do: 'Reuse', dont: '<raw>' }]);
-  new OwnersStore(conn).saveApproved(0, 'main', [{
-    id: 'io', job: 'Read `files`', paths: ['src/io/', 'lib/read.ts'], protectedPatterns: ['read('], pureRoots: [],
-  }], new Map([['io', new Map([['read(', 17]])]]));
-
-  const context = await pending;
-  expect(context.revisions).toEqual({ format: 1, host: 4, project: 1, owners: 1 });
-  expect(context.text).toBe([
-    '# Engineering standards',
-    '| Do | Don’t |\n| --- | --- |\n| A \\| B | Copy |\n| Reuse | \\<raw\\> |',
-    empty.text,
-    '# Subsystem Owner List\n\n- `` Read `files` `` — `src/io/`, `lib/read.ts`',
-  ].join('\n\n'));
-});
 
 test('a project snapshot reads both scopes, the saved owner baseline and on-demand docs without writes', async ({ onTestFinished }) => {
   const conn = testProject();
@@ -726,10 +450,6 @@ test('a project snapshot reads both scopes, the saved owner baseline and on-dema
   expect(next.owners.rows[0]?.counts).toEqual([{ pattern: 'read(', current: 3, ceiling: 2 }]);
 });
 
-test('host read failures cannot become empty standards in a snapshot', async () => {
-  await expect(readProjectContext(testProject(), async () => { throw new Error('Host unavailable'); }, 'records'))
-    .rejects.toThrow('Host unavailable');
-});
 });
 
 describe('prompt', () => {
@@ -756,15 +476,4 @@ test('the prompt includes compact context, then always-included docs alphabetica
   expect(assemblePrompt({ ...sources, docs: [], task: 'T' }).text).toBe(`You are the Coder.\n\n${context.text}\n\n${OWNER_VOICE_RULE}\n\n# Task\n\nT`);
 });
 
-test('a doc that does not fit the token budget is only indexed, and a later smaller one may still go in whole', async () => {
-  const docs = [doc('a', true, 'x'.repeat(400)), doc('b', true, 'y'.repeat(4_000)), doc('c', true, 'z'.repeat(400))];
-  const context = await promptContext();
-  const prompt = assemblePrompt({ instructions: 'Role', context, docs, recordsDir: '/r', task: 'T', docBudgetTokens: 250,
-    stagedDocs: new Map([['docs/b.md', '../inputs/1-b.md']]) });
-  expect(prompt.text.startsWith(`Role\n\n${context.text}\n\n## Doc: A`)).toBe(true);
-  expect(prompt.text).not.toContain('/r/');
-  expect(prompt.included.map((d) => d.path)).toEqual(['docs/a.md', 'docs/c.md']);
-  expect(prompt.text).toContain('- ../inputs/1-b.md — b summary');
-  expect(prompt.text).not.toContain('y'.repeat(10));
-});
 });

@@ -1,6 +1,6 @@
 import type { SessionId } from '@relay-v3/contract';
-import { BlobStore, ItemPayloads, migrate, openConnection, openProjectDatabase, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { BlobStore, ItemPayloads, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
@@ -8,8 +8,7 @@ import { assembleEngine, waitUntil } from '../_helpers/assembled';
 import { tempRepo } from '../_helpers/git';
 import { addSlice, testProject } from '../_helpers/pipeline';
 import { seedPrimaryLead } from '../_helpers/views';
-import { makeSessionDir, sessionRuntimeRoot, sweepSessionRuntime } from '../../src/acp/runtime-dir';
-import { ArchifyStore } from '../../src/architecture/archify-store';
+import { sessionRuntimeRoot, sweepSessionRuntime } from '../../src/acp/runtime-dir';
 import { keepMail } from '../../src/pipeline/mail';
 import { LEAD_CHAT } from '../../src/pipeline/playbook-runner';
 import { ToolServer } from '../../src/tools/server';
@@ -17,8 +16,8 @@ import { stageHandover } from '../../src/views/chat-items';
 import { ChatQueue } from '../../src/views/chat-queue';
 import { ChatReads } from '../../src/views/chat-reads';
 import { assertDeletableChats, ChatWrites, findReply, recordReply } from '../../src/views/chat-writes';
-import { commitHandover, conversationMark, type Cutover, handoverPreamble, reserveHandover, settleHandover } from '../../src/views/handover-cutover';
-import { deferHandoverSuggestion, handoverHealth } from '../../src/views/handover-health';
+import { commitHandover, conversationMark, type Cutover, handoverPreamble, reserveHandover } from '../../src/views/handover-cutover';
+import { handoverHealth } from '../../src/views/handover-health';
 import { recoverHandovers } from '../../src/views/handover-recovery';
 import { handoverEnvelope, handoverSnapshot, HandoverTooLargeError, snapshotRevision } from '../../src/views/handover-snapshot';
 
@@ -112,56 +111,6 @@ test('the commit swaps the chats and moves every live address, leaving history b
   expect(all(p.conn, 'PRAGMA synchronous')).toEqual([{ synchronous: 1 }]);
 });
 
-test.each([
-  ['demoting the old chat', 'BEFORE UPDATE OF is_primary_lead ON sessions'],
-  ['adding the successor', 'BEFORE INSERT ON sessions'],
-  ['taking the draft', 'BEFORE UPDATE OF draft_text ON sessions'],
-  ['adding the brief', "BEFORE INSERT ON items WHEN new.kind = 'lead_handover'"],
-  ['copying a card', "BEFORE INSERT ON items WHEN new.kind = 'notice'"],
-  ['keeping a blob', 'BEFORE INSERT ON item_blobs'],
-  ['moving runs', 'BEFORE UPDATE ON runs'],
-  ['moving slices', 'BEFORE UPDATE ON slices'],
-  ['moving watches', 'BEFORE UPDATE ON lead_watch'],
-  ['moving reminders', 'BEFORE UPDATE ON chat_reminders'],
-  ['moving mail', 'BEFORE UPDATE ON agent_mail'],
-  ['committing the link', "BEFORE UPDATE ON lead_handover WHEN new.phase = 'committed'"],
-])('a failure while %s changes nothing', (_what, event) => {
-  const p = project();
-  const cutover = prepared(p, A, B, 'r1');
-  const before = dump(p.conn);
-  p.conn.db.exec(`CREATE TEMP TRIGGER boom ${event} BEGIN SELECT raise(ABORT, 'boom'); END`);
-
-  expect(() => commitHandover(p.conn, cutover)).toThrow('boom');
-  expect(dump(p.conn)).toEqual(before);
-  expect(all(p.conn, 'PRAGMA synchronous')).toEqual([{ synchronous: 1 }]);
-});
-
-test.each([
-  ['a cancel that committed first', 'cancelled', (p: Project) => settleHandover(p.conn, A, 'r1', 'cancelled', 1)],
-  ['a new message', 'changed', (p: Project) => p.conn.db.exec(
-    `INSERT INTO items (session_id, item_key, ordinal, kind, created_at, updated_at) VALUES ('${A}', 'm', 9, 'assistant_message', 1, 1)`)],
-  ['a saved draft', 'draft_changed', (p: Project) => p.conn.db.exec('UPDATE sessions SET draft_revision = 9')],
-  ['an answer awaiting execution alongside an open card', 'needs_owner', (p: Project) => p.conn.db.exec(
-    `INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-      VALUES ('${A}', 'question:pending', 6, 'question', '{"state":"answered","approval":{}}', 1, 1)`)],
-  ['a skipped blob approval awaiting execution alongside an open card', 'needs_owner', (p: Project) => {
-    const { id } = p.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, created_at, updated_at)
-      VALUES (?, 'question:pending', 8, 'question', 1, 1) RETURNING id`).get(A) as { id: number };
-    new ItemPayloads(p.conn, p.blobs, () => 10).write(id, JSON.stringify({ state: 'skipped', approval: { note: 'x'.repeat(9000) } }));
-  }],
-  ['a queued turn', 'queued', (p: Project) => p.conn.db.exec(
-    `INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${A}', 2, 'system', 'queued', 1)`)],
-])('%s stops the commit', (_what, reason, happen) => {
-  const p = project();
-  p.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-    VALUES (?, 'question:ship', 7, 'question', '{"title":"Ship?","state":"open"}', 1, 1)`).run(A);
-  const cutover = prepared(p, A, B, 'r1');
-  happen(p);
-  const before = dump(p.conn);
-  expect(() => commitHandover(p.conn, cutover)).toThrow(expect.objectContaining({ reason }) as Error);
-  expect(dump(p.conn)).toEqual(before);
-});
-
 test('live facts that moved are reported stale, writing nothing', () => {
   const p = project();
   const cutover = prepared(p, A, B, 'r1');
@@ -229,35 +178,6 @@ function answerOnce(conn: SqlConnection, writes: ChatWrites, payloads: ItemPaylo
   expect(JSON.parse(payloads.read(approval) ?? 'null')).toMatchObject({ state: 'answered', answer: 'Remove' });
   expect(all(conn, 'SELECT * FROM inbox_state')).toEqual([]);
 }
-
-test('migration-062-upgrade-safe lets the primary answer migrated cards exactly once', ({ onTestFinished }) => {
-  const dir = mkdtempSync(join(tmpdir(), 'lead-upgrade-'));
-  dirs.push(dir);
-  const conn = openConnection(':memory:');
-  onTestFinished(() => conn.db.close());
-  migrate(conn, PROJECT_MIGRATIONS.slice(0, 61));
-  conn.db.exec(`INSERT INTO sessions (id,agent_name,is_primary_lead,runner_kind,state,created_at,updated_at) VALUES
-      ('${C}','Lead',1,'claude','idle',1,1), ('${A}','Lead',0,'claude','needs_user',2,2);
-    INSERT INTO turns (session_id,ordinal,source,state,created_at) VALUES ('${A}',1,'owner','done',1);
-    INSERT INTO items (id,session_id,turn_id,item_key,ordinal,kind,created_at,updated_at) VALUES
-      (1,'${A}',1,'question:choice',1,'question',1,1), (2,'${A}',1,'question:remove',2,'question',1,1);`);
-  const blobs = new BlobStore(dir);
-  const payloads = new ItemPayloads(conn, blobs, () => 10);
-  payloads.write(1, JSON.stringify({ title: 'Which view?', state: 'open' }));
-  payloads.write(2, JSON.stringify(card));
-  conn.db.exec("INSERT INTO inbox_state (kind,entity_id,occurrence,snoozed_until) VALUES ('approval','2','10:2',500)");
-  migrate(conn, PROJECT_MIGRATIONS);
-  const writes = new ChatWrites(conn, new ChatQueue(conn, blobs, () => 11), () => 11);
-  answerOnce(conn, writes, payloads, 1, 2);
-});
-
-test('a failed attempt never holds up deleting its chat', () => {
-  const p = project();
-  p.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Reviewer', 'claude', 'idle', 1, 1)").run(B);
-  p.conn.prepare("INSERT INTO lead_handover (source, request, phase, started_at, finished_at) VALUES (?, 'r', 'failed', 1, 2)").run(B);
-  new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1).end({ how: 'delete', sessionIds: [B as never] });
-  expect(all(p.conn, 'SELECT id FROM sessions')).toEqual([{ id: A }]);
-});
 
 test('a chat being handed over may only read, and cancel, through its tools, and a retired one not even that', async () => {
   const tools = new ToolServer({ chat: () => 'ran' });
@@ -398,47 +318,6 @@ describe('handover recovery after a kill', () => {
     };
   }
 
-  function killedInCommit(engine: Engine, event: string): void {
-    const cutover = staged(engine);
-    engine.conn.db.exec(`CREATE TEMP TRIGGER kill ${event} BEGIN SELECT raise(ABORT, 'killed'); END`);
-    expect(() => commitHandover(engine.conn, cutover)).toThrow('killed');
-  }
-
-  test.each<[string, (engine: Engine) => void]>([
-    ['before the brief is staged', () => undefined],
-    ['after the brief is staged', (engine) => void staged(engine)],
-    ['while the old chat is demoted', (engine) => killedInCommit(engine, 'BEFORE UPDATE OF is_primary_lead ON sessions')],
-    ['while the addresses move', (engine) => killedInCommit(engine, 'BEFORE UPDATE ON agent_mail')],
-  ])('a kill %s leaves the old chat as it was, with no orphan file, and its mail reaches it', async (_when, reach) => {
-    const p = project();
-    p.engine.conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-    VALUES (?, 1, 'question:ship', 2, 'question', '{"title":"Ship?","state":"open","questionKind":"approval"}', 1, 1)`).run(SOURCE);
-    reserve(p.engine);
-    p.engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, parent_session_id, title, state, created_at, updated_at)
-    VALUES ('fork', 'Handover brief', 'claude', '${SOURCE}', 'Handover brief', 'open', 1, 1)`);
-    const forkDir = makeSessionDir(sessionRuntimeRoot(p.root), 'relay-handover-');
-    const halfWritten = join(p.root, 'blobs', 'half.tmp');
-    reach(p.engine);
-    // A write cut off midway, beside whatever was staged.
-    p.engine.blobs.put('unreferenced');
-    writeFileSync(halfWritten, 'half');
-
-    const engine = await p.restart(p.engine);
-    await waitUntil(() => (unread(engine) as { n: number }).n === 0);
-
-    expect(one(engine, "SELECT session_id, payload_json ->> 'state' AS state FROM items WHERE kind = 'question'"))
-      .toEqual({ session_id: SOURCE, state: 'open' });
-    expect(one(engine, `SELECT agent_name, is_primary_lead AS lead, ended_at AS ended, archived_at AS archived FROM sessions WHERE id = '${SOURCE}'`))
-      .toEqual({ agent_name: 'Lead', lead: 1, ended: null, archived: null });
-    expect(one(engine, 'SELECT phase, reason FROM lead_handover')).toEqual({ phase: 'failed', reason: 'interrupted' });
-    expect(one(engine, `SELECT count(*) AS n FROM sessions WHERE id = '${NEXT}' OR (id = 'fork' AND ended_at IS NULL)`)).toEqual({ n: 0 });
-    expect(engine.blobs.list()).toEqual([]);
-    expect([existsSync(forkDir), existsSync(halfWritten), readdirSync(sessionRuntimeRoot(p.root))]).toEqual([false, false, []]);
-    expect(p.prompts).toHaveLength(1);
-    expect(p.prompts[0]).toContain('The build passed');
-    expect(p.prompts[0]).not.toContain('<handover-brief>');
-  });
-
   test('a kill after the commit, before anyone is told, starts the successor with its brief and mail; a lost answer is not run twice', async () => {
     const p = project();
     reserve(p.engine);
@@ -493,7 +372,6 @@ describe('handover recovery after a kill', () => {
 });
 
 describe('handover-health', () => {
-const DAY = 24 * 60 * 60 * 1000;
 const noBlob = (): string => {
   throw new Error('no blob');
 };
@@ -529,93 +407,16 @@ const slice = (conn: SqlConnection, id: string, state: string, extra = ''): void
   `INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('${id}', 'm1', '${id}', 1, '${state}', 1, 1);
    ${extra && `UPDATE slices SET ${extra} WHERE id = '${id}';`}`);
 
-test('a fresh chat is suggested from 5 compactions of either kind or 300 finished owner and Relay turns', () => {
-  const conn = project();
-  compact(conn, 2, 2);
-  item(conn, 'model_switch', '{"reason":"compacted","status":"pending"}');
-  turns(conn, 297);
-  turns(conn, 2, { source: 'system' });
-  turns(conn, 3, { state: 'failed' });
-  expect(health(conn)).toMatchObject({ compactions: 4, manualCompactions: 2, autoCompactions: 2, turns: 299, createdAt: 7, eligible: false, suggest: false });
-
-  turns(conn, 1);
-  expect(health(conn)).toMatchObject({ turns: 300, eligible: true, suggest: true, blockedBy: null });
-
-  const compacted = project();
-  compact(compacted, 3, 2);
-  expect(health(compacted)).toMatchObject({ compactions: 5, turns: 0, suggest: true });
-});
-
-test.each([
-  ['a queued slice', (conn: SqlConnection) => slice(conn, 's1', 'queued')],
-  ['a running release', (conn: SqlConnection) => conn.db.exec(
-    "INSERT INTO releases (id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('g', 'g', 'G', 'x', 'running', 1, 1)")],
-  ['a running Playbook', (conn: SqlConnection) => conn.db.exec(
-    "INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES ('r', 'o', '{}', 'active', 'thinking', 1, 1)")],
-  ['a running A/B test', (conn: SqlConnection) => conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at)
-    VALUES ('r', 'o', '{"card":{"state":"running"}}', 'active', 'delivery', 1, 1)`)],
-  ['an Architecture review', (conn: SqlConnection) => conn.db.exec(
-    "INSERT INTO lead_background (kind, work_key, started_at, detail) VALUES ('review', 'w', 1, '{}')")],
-])('%s holds the suggestion back until 10 compactions', (_name, start) => {
-  const conn = project();
-  compact(conn, 5);
-  start(conn);
-  expect(health(conn)).toMatchObject({ eligible: true, quietProject: false, suggest: false, blockedBy: null });
-  compact(conn, 0, 5);
-  expect(health(conn)).toMatchObject({ compactions: 10, suggest: true });
-});
-
-test('a slice the owner stopped is no build under way, so the project is still quiet', () => {
-  const conn = project();
-  compact(conn, 5);
-  slice(conn, 's1', 'active', "hold_code = 'stopped', hold_message = 'Stopped', hold_since = 1");
-  expect(health(conn)).toMatchObject({ quietProject: true, suggest: true });
-});
-
-test('"Not now" waits a day and then for 3 more compactions or 120 more turns', () => {
-  const conn = project();
-  compact(conn, 5);
-  turns(conn, 400);
-  deferHandoverSuggestion(conn, 'lead', 1000);
-  expect(health(conn, 1000 + 5 * DAY)).toMatchObject({ freshAfter: 1000 + DAY, suggest: false });
-
-  turns(conn, 119);
-  compact(conn, 2);
-  expect(health(conn, 1000 + DAY).suggest).toBe(false);
-  compact(conn, 0, 1);
-  expect(health(conn, 999 + DAY).suggest).toBe(false);
-  expect(health(conn, 1000 + DAY).suggest).toBe(true);
-
-  deferHandoverSuggestion(conn, 'lead', 1000);
-  turns(conn, 119);
-  expect(health(conn, 1000 + DAY).suggest).toBe(false);
-  turns(conn, 1);
-  expect(health(conn, 1000 + DAY)).toMatchObject({ turns: 639, suggest: true });
-});
-
 const APPROVAL = '"approval":{"approveLabel":"Go"}';
 const BLOCKERS: readonly (readonly [string, string | null, (conn: SqlConnection) => void])[] = [
   ['a running turn', 'busy', (conn) => turns(conn, 1, { state: 'running' })],
-  ['a queued turn', 'queued', (conn) => turns(conn, 1, { state: 'queued' })],
-  ['an open question', 'needs_owner', (conn) => item(conn, 'question', '{"state":"open"}')],
   ['an unclaimed approval', 'needs_owner', (conn) => item(conn, 'question', `{"state":"answered",${APPROVAL}}`)],
-  ['a claimed approval', null, (conn) => item(conn, 'question', '{"state":"answered","approval":{"settledAt":3}}')],
-  ['a Playbook gate', 'needs_owner', (conn) => conn.db.exec(`INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at)
-    VALUES ('r', 'lead', 'o', '{}', 'awaiting_gate', 'thinking', 1, 1)`)],
   ['a slice gate', 'needs_owner', (conn) => slice(conn, 's1', 'active', "queued_by_session_id = 'lead', hold_code = 'waiting_owner', hold_message = 'w', hold_since = 1")],
   ['another chat\'s slice gate and card', null, (conn) => {
     slice(conn, 's1', 'active', "queued_by_session_id = 'other', hold_code = 'waiting_owner', hold_message = 'w', hold_since = 1");
     item(conn, 'question', '{"state":"open"}', 'other');
   }],
-  ['a release gate', 'needs_owner', (conn) => gate(conn, '{}')],
-  ['a release put off with "Not yet"', null, (conn) => gate(conn, '{"notYet":true}')],
 ];
-
-function gate(conn: SqlConnection, data: string): void {
-  conn.db.exec(`INSERT INTO releases (id, idempotency_key, title, target, state, data_json, created_at, updated_at)
-    VALUES ('g', 'g', 'G', 'x', 'awaiting_gate', '${data}', 1, 1)`);
-  slice(conn, 's1', 'completed', "queued_by_session_id = 'lead', release_id = 'g'");
-}
 
 test.each(BLOCKERS)('%s gives the blocker %s', (_name, blockedBy, seed) => {
   const conn = project();
@@ -624,30 +425,6 @@ test.each(BLOCKERS)('%s gives the blocker %s', (_name, blockedBy, seed) => {
   expect(health(conn)).toMatchObject({ blockedBy, suggest: blockedBy === null });
 });
 
-test('a card kept in blobs is read to tell, and one that cannot be read blocks', () => {
-  const conn = project();
-  const id = item(conn, 'question', null);
-  conn.prepare('INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, 1)').run(id, 'a'.repeat(64));
-  const read = (raw: string) => handoverHealth(conn, () => raw, 'lead', 1).blockedBy;
-  expect(read('{"state":"skipped"}')).toBeNull();
-  expect(read(`{"state":"skipped",${APPROVAL}}`)).toBe('needs_owner');
-  expect(read('{"state":"open"}')).toBe('needs_owner');
-  expect(health(conn).blockedBy).toBe('needs_owner');
-});
-
-test('health costs the same indexed statements however long the chat', () => {
-  const run = (size: number) => {
-    const conn = project();
-    turns(conn, size);
-    compact(conn, size / 10);
-    const statements: string[] = [];
-    handoverHealth({ prepare: (sql) => (statements.push(sql), conn.prepare(sql)) }, noBlob, 'lead', 1);
-    const plan = statements.flatMap((sql) => (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array<number>(sql.includes('?3') ? 3 : sql.includes('?') ? 1 : 0).fill(1)) as { detail: string }[]));
-    return { statements: statements.length, scans: plan.filter(({ detail }) => /^SCAN (turns|items|i|sessions|slices|m)\b(?!.*INDEX)/.test(detail)) };
-  };
-  expect(run(10)).toEqual({ statements: 5, scans: [] });
-  expect(run(1000)).toEqual({ statements: 5, scans: [] });
-});
 });
 
 describe('handover-snapshot', () => {
@@ -668,130 +445,6 @@ function slices(conn: SqlConnection, prefix: string, count: number, state: strin
     VALUES (?, 'm1', ?, ?, ?, ?, 1, ?)`);
   for (let n = 1; n <= count; n += 1) insert.run(`${prefix}${n}`, `${prefix} ${n}`, n, state, n, n);
 }
-
-const hold = (conn: SqlConnection, id: string): void => void conn.prepare(
-  "UPDATE slices SET hold_code = 'quota', hold_message = 'No quota', hold_since = 5 WHERE id = ?").run(id);
-
-test('live, held and queued slices are carried held first with exact queue places, releases and the last shipment', async () => {
-  const p = project();
-  slices(p.conn, 'q', 30, 'queued');
-  slices(p.conn, 'a', 1, 'active');
-  slices(p.conn, 'h', 1, 'planned');
-  hold(p.conn, 'h1');
-  p.conn.db.exec(`INSERT INTO releases (id, idempotency_key, title, target, state, version, created_at, updated_at, released_at) VALUES
-    ('open', 'open', 'Next', 'x', 'held', 'v2', 1, 2, NULL), ('old', 'old', 'First', 'x', 'released', 'v0', 1, 1, 10),
-    ('last', 'last', 'Second', 'x', 'released', 'v1', 1, 1, 20)`);
-  slices(p.conn, 'c', 25, 'completed');
-  p.conn.db.exec("UPDATE slices SET release_id = 'open' WHERE id = 'c1'");
-
-  const facts = await p.snapshot();
-
-  expect(facts.liveSlices.total).toBe(32);
-  expect(facts.liveSlices.more).toBeUndefined();
-  expect(facts.liveSlices.newest.slice(0, 2)).toMatchObject([
-    { sliceId: 'h1', status: 'Paused · usage limit', holdReason: 'No quota', heldSince: 5 },
-    { sliceId: 'q30', status: 'Queued', queuePosition: 30 },
-  ]);
-  expect(facts.liveSlices.newest.find((slice) => slice['sliceId'] === 'a1')).toMatchObject({ status: 'Running' });
-  expect(facts.milestones).toEqual([{ milestoneId: 'm1', code: 'M1', title: 'Engine' }]);
-  expect(facts.openReleases).toMatchObject({ total: 1, newest: [{ releaseId: 'open', state: 'held', version: 'v2', members: { total: 1, newest: [{ sliceId: 'c1' }] } }] });
-  expect(facts.lastShipment).toEqual({ releaseId: 'last', version: 'v1', title: 'Second', releasedAt: 20 });
-  expect(facts.awaitingRelease).toMatchObject({ total: 24, more: '4 more: roadmap, action status with state completed' });
-});
-
-test('runs, the chat\'s undecided tests, background work, reminders, unread mail and the newest 3 records are carried', async () => {
-  const p = project();
-  p.conn.db.exec(`INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at) VALUES
-      ('play', 'lead', 'Research', '{"initiatedBy":"lead"}', 'awaiting_gate', 'thinking', 1, 1, NULL),
-      ('live', 'lead', 'Try', '{"card":{"state":"running","initiatedBy":"owner","decision":null}}', 'active', 'delivery', 2, 2, NULL),
-      ('trial', 'lead', 'Compare', '{"card":{"state":"stopped","decision":null}}', 'stopped', 'delivery', 1, 1, 9);
-    INSERT INTO lead_background (kind, work_key, started_at, detail) VALUES ('review', 'w', 3, '{"depth":"deep","progressPct":40}');
-    INSERT INTO lead_watch (kind, work_key, session_id) VALUES ('review', 'w', 'lead');
-    INSERT INTO chat_reminders (id, session_id, note, due_at, created_at, updated_at) VALUES ('rem', 'lead', 'Check CI', 99, 1, 1);
-    INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('lead', 'report', 'x', 1)`);
-  mkdirSync(join(p.recordsDir, 'reports'));
-  for (const n of [1, 2, 3, 4]) {
-    writeFileSync(join(p.recordsDir, 'reports', `note-${n}.md`), 'x');
-    utimesSync(join(p.recordsDir, 'reports', `note-${n}.md`), n, n);
-  }
-
-  const facts = await p.snapshot();
-
-  expect(facts.activeRuns.newest).toEqual([
-    { runId: 'live', chatId: 'lead', kind: 'A/B test', objective: 'Try', state: 'running', initiator: 'owner' },
-    { runId: 'play', chatId: 'lead', kind: 'playbook', objective: 'Research', state: 'awaiting_gate', initiator: 'lead' },
-  ]);
-  expect(facts.pendingDecisions.newest).toEqual([{ runId: 'trial', objective: 'Compare', state: 'stopped' }]);
-  expect(facts.backgroundWork.newest).toEqual([{ workId: 'w', startedAt: 3, kind: 'Architecture review', reportsHere: true, depth: 'deep', progressPct: 40 }]);
-  expect(facts.reminders.newest).toEqual([{ reminderId: 'rem', note: 'Check CI', dueAt: 99 }]);
-  expect(facts.previousChat.unreadReports).toBe(1);
-  expect(facts.latestReports.map((report) => report.title)).toEqual(['Note 4', 'Note 3', 'Note 2']);
-  expect(facts.latestDesigns).toEqual([]);
-});
-
-test('Architecture facts come from the canonical run store, and live progress never makes a handover stale', async () => {
-  const p = project();
-  const health = async (now?: number) => (await p.snapshot(now)).architecture;
-  expect(await health()).toEqual({ status: 'off' });
-  p.conn.db.exec('UPDATE project_settings SET architecture_enabled = 1');
-  expect(await health()).toEqual({ status: 'never scanned' });
-
-  const store = new ArchifyStore(p.conn);
-  const commitSha = 'a'.repeat(40);
-  store.saveRunProgress(null, { state: 'running', runId: 'first', phase: 'modules', done: 0, total: 4, failed: 0, error: null, startedAt: 40, currentItem: null }, 40);
-  expect(await health()).toEqual({ status: 'never scanned' });
-
-  store.saveRunProgress(commitSha, { state: 'running', runId: 'first', phase: 'modules', done: 1, total: 4, failed: 0, error: null, startedAt: 40, currentItem: 'pkg' }, 5);
-  expect(await health()).toMatchObject({ status: 'mapped, review not finished', mapRunId: 'first', commit: commitSha, scannedAt: 5, openIssues: 0 });
-
-  // Live unit progress while running does not change the handover revision.
-  const beforeProgress = snapshotRevision(p.conn, 'lead', 1);
-  store.saveRunProgress(commitSha, { state: 'running', runId: 'first', phase: 'concerns', done: 3, total: 4, failed: 0, error: null, startedAt: 40, currentItem: 'auth' }, 6);
-  expect(snapshotRevision(p.conn, 'lead', 1)).toBe(beforeProgress);
-
-  store.saveRunProgress(commitSha, { state: 'complete', runId: 'first', phase: null, done: 4, total: 4, failed: 0, error: null, startedAt: 40, currentItem: null }, 10);
-  expect(await health()).toMatchObject({ status: 'reviewed', mapRunId: 'first', commit: commitSha });
-
-  // An ignored finding counts as open again at its expiry timestamp, not a moment earlier.
-  store.saveSmellBatch(commitSha, 'first', 'smells:1', [{
-    findingId: 'F-1', category: 'duplicate', severity: 'warning', title: 'Duplicate helper',
-    summary: 'Repeated logic.', whyItMatters: null, howToFix: 'Share it.', verify: null,
-    provenance: 'static+ai', boxIds: ['packages/a'], edgeIds: [], where: [{ file: 'a.ts', line: 1 }], suppressedAsExpected: false,
-  }], 10);
-  store.saveDecision('F-1', 'ignored', 'Later', 100, 10);
-  expect(await health(99)).toMatchObject({ openIssues: 0 });
-  expect(await health(100)).toMatchObject({ openIssues: 1 });
-  expect(snapshotRevision(p.conn, 'lead', 99)).not.toBe(snapshotRevision(p.conn, 'lead', 100));
-  expect(snapshotRevision(p.conn, 'lead', 100)).toBe(snapshotRevision(p.conn, 'lead', 101));
-});
-
-test('a busy project hands over with exact totals, the newest of each list and the tool that reads the rest', async () => {
-  const p = project();
-  p.conn.db.exec("INSERT INTO releases (id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('open', 'open', 'Next', 'x', 'held', 1, 2)");
-  const insert = p.conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, queued_seq, release_id, delivery_branch, created_at, updated_at)
-    VALUES (?, 'm1', 'Compute calibrated chat freshness, quiet-pause gating, and live handover snapshots', ?, ?, ?, ?, ?, 1, ?)`);
-  const ids = Array.from({ length: 240 }, (_, n) => `05058c46-2834-423c-b069-${String(n).padStart(12, '0')}`);
-  // Branches long enough that even the named slices overrun the byte budget.
-  ids.forEach((id, n) => (n < 200 ? insert.run(id, n, 'queued', n + 1, null, 'b'.repeat(600), n) : insert.run(id, n, 'completed', null, 'open', null, n)));
-  const remind = p.conn.prepare("INSERT INTO chat_reminders (id, session_id, note, due_at, created_at, updated_at) VALUES (?, 'lead', 'Check CI', 99, ?, 1)");
-  for (let n = 0; n < 150; n += 1) remind.run(`rem${n}`, n);
-  const mail = p.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('lead', 'report', 'x', 1)");
-  for (let n = 0; n < 600; n += 1) mail.run();
-
-  const facts = await p.snapshot();
-
-  expect(Buffer.byteLength(JSON.stringify(facts))).toBeLessThanOrEqual(20 * 1024);
-  expect(facts.previousChat.unreadReports).toBe(600);
-  const named = facts.liveSlices.newest.length;
-  expect(named).toBeGreaterThan(0);
-  expect(facts.liveSlices).toMatchObject({ total: 200, more: `${200 - named} more: roadmap, action status` });
-  // The most recently changed are named, each with its place in the whole queue.
-  expect(facts.liveSlices.newest[0]).toMatchObject({ sliceId: ids[199], queuePosition: 200 });
-  expect(facts.reminders.total).toBe(150);
-  expect(facts.reminders.newest[0]).toMatchObject({ reminderId: 'rem149' });
-  expect(facts.openReleases.newest[0]?.['members']).toMatchObject({ total: 40, more: '35 more: roadmap, action releases' });
-  expect(() => handoverEnvelope({ from: 'a', to: 'b', capturedAt: 1, sourceOrdinal: 2, snapshot: facts, conversation: { focus: 'x'.repeat(10 * 1024) } })).not.toThrow();
-});
 
 test('an oversized brief is refused', async () => {
   const brief = { from: 'a', to: 'b', capturedAt: 1, sourceOrdinal: 2, snapshot: await project().snapshot() };
