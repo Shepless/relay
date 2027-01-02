@@ -178,7 +178,8 @@ const workRailAbTest = object({
 /**
  * The work Lead Chat's rail shows, bounded whatever the roadmap's size: every running slice and every held one not yet
  * finished (`active`, least recently changed first) and the first 50 unheld queued slices in queue order (`queued`).
- * An unheld planned slice is never on it, nor is a finished one. `playbooks` lists every
+ * An unheld planned slice is never on it, nor is a finished one. `queuedTotal` counts the whole queue, of which
+ * `queued` holds the first 50. `playbooks` lists every
  * open playbook run (running or awaiting its gate, newest started first) and then the 4 most recently started of the finished.
  * `gates` lists every release awaiting its gate, most recently changed first. `abTests` lists every open A/B test, newest
  * started first. Given a `runId`, `run` is that one run.
@@ -187,6 +188,7 @@ const workRail = projectView('workRail', { runId: optional(runId) }, object({
   /** The playbook run `runId` named, however old and with or without a chat; null when there is none. */
   run: optional(nullable(workRailPlaybook)),
   active: array(workRailSlice), queued: array(workRailSlice), playbooks: array(workRailPlaybook),
+  queuedTotal: optional(count),
   gates: array(workRailGate),
   architecture: optional(nullable(workRailArchitecture)),
   abTests: optional(array(workRailAbTest)),
@@ -203,8 +205,11 @@ const quickTask = object({
   /** The backlog item the task was started from; absent when it was asked for directly. */
   ticket: optional(workKey),
 });
-/** Every unfinished standalone task and the 50 newest finished ones, most recently updated first. */
-const quickTasks = projectView('quickTasks', {}, object({ tasks: array(quickTask) }));
+/**
+ * Every unfinished standalone task, the 50 newest finished ones and any a listed Prototype handed off, most recently updated
+ * first. `finishedTotal` counts every finished task, present when there are more than are listed.
+ */
+const quickTasks = projectView('quickTasks', {}, object({ tasks: array(quickTask), finishedTotal: optional(count) }));
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
 const preview = projectView('preview', previewSlot, RPC_CATALOG['preview.status'].output);
 /** Served from `global.db` by the server, scoped by project: the workflows in effect for it (global defaults and its overrides). */

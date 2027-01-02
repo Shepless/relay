@@ -140,7 +140,7 @@ test('desktop lists triggers beside the selected DetailHeader, disables Run now 
   expect(event.textContent).toContain('The baseline check fails');
   expect(event.getAttribute('aria-selected')).toBe('true');
   expect(heading()).toBe('Research');
-  await screen.answer('triggers.runs', { runs: [RUNNING] });
+  await screen.answer('triggers.runs', { runs: [RUNNING], total: 1, next: null });
   expect(button('Run now').disabled).toBe(true);
   click('Enable Weekly review', cron);
   expect(screen.calls('triggers.toggle')).toEqual([{ input: { triggerId: CRON_ID, enabled: false }, projectId: 'p1' }]);
@@ -184,7 +184,7 @@ test('desktop drills a run inline via MasterDetail while keeping the rail docked
   expect(screen.calls('triggers.markRead')).toEqual([{ input: { triggerId: EVENT_ID }, projectId: 'p1' }]);
   expect(screen.calls('triggers.runs')).toEqual([{ input: { triggerId: EVENT_ID, limit: 10 }, projectId: 'p1' }]);
   expect(document.querySelector('[aria-label="Reading its runs"]')).not.toBeNull();
-  await screen.answer('triggers.runs', { runs: [RUNNING, FAILED] });
+  await screen.answer('triggers.runs', { runs: [RUNNING, FAILED], total: 1, next: null });
   // Level 2 shows Run history FlatList with zero stacked Run output below
   expect(document.querySelector('article[aria-label="Run output"]')).toBeNull();
   expect(flatRows('Run history')).toHaveLength(2);
@@ -219,7 +219,7 @@ test('desktop drills a run inline via MasterDetail while keeping the rail docked
   expect(screen.calls('triggers.markRead')).toHaveLength(1);
   expect(screen.calls('triggers.runs')).toHaveLength(1);
   await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'completed' }], unreadCount: 0, ...NONE });
-  await screen.answer('triggers.runs', { runs: [run(RUN, {}), FAILED] });
+  await screen.answer('triggers.runs', { runs: [run(RUN, {}), FAILED], total: 1, next: null });
   click('Run again', output());
   expect(screen.calls('triggers.test').at(-1)?.input).toEqual({ triggerId: EVENT_ID });
 });
@@ -229,7 +229,7 @@ test('a failed run with a sign-in cause offers Open Subscriptions in its detail'
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'failed' }], unreadCount: 0, ...NONE });
-  await screen.answer('triggers.runs', { runs: [{ ...FAILED, cause: 'auth' }] });
+  await screen.answer('triggers.runs', { runs: [{ ...FAILED, cause: 'auth' }], total: 1, next: null });
   expect(output().querySelector('[role="alert"]')?.textContent).toContain('Open Subscriptions');
 });
 
@@ -243,7 +243,7 @@ test('desktop run links keep Back available while loading, on read failure and a
   expect(button('Back to Research').disabled).toBe(false);
   click('Try again');
   expect(screen.calls('triggers.runs')).toHaveLength(2);
-  await screen.answer('triggers.runs', { runs: [COMPLETED] });
+  await screen.answer('triggers.runs', { runs: [COMPLETED], total: 1, next: null });
   expect(document.querySelector('[data-empty-state]')).not.toBeNull();
   click('Back to Research');
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
@@ -256,7 +256,7 @@ test('a run parked at its gate approves or redoes via GateControl inside Callout
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0, ...NONE });
   const parked = run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] });
-  await screen.answer('triggers.runs', { runs: [parked] });
+  await screen.answer('triggers.runs', { runs: [parked], total: 1, next: null });
   const note = output().querySelector('textarea') as HTMLTextAreaElement;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'Go ahead');
@@ -272,7 +272,7 @@ test('Redo at a parked gate sends the step before it back with the note, through
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0, ...NONE });
-  await screen.answer('triggers.runs', { runs: [run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] })] });
+  await screen.answer('triggers.runs', { runs: [run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] })], total: 1, next: null });
   const note = output().querySelector('textarea') as HTMLTextAreaElement;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, 'Dig deeper');
@@ -287,7 +287,7 @@ test('an open drilled run is read again after Stop or an answered gate, and when
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [EVENT], unreadCount: 0, ...NONE });
-  await screen.answer('triggers.runs', { runs: [RUNNING] });
+  await screen.answer('triggers.runs', { runs: [RUNNING], total: 1, next: null });
   const railOf = (status: string) => ({
     active: [], queued: [], gates: [],
     playbooks: [{ runId: RUN, workflowSlug: 'research', title: 'Research', objective: 'o', state: 'running', error: null, createdAt: 1, updatedAt: 2, steps: [{ name: 'research', type: 'agent', output: 'report', status, sessionId: null, artifacts: [], startedAt: 1, endedAt: null }] }],
@@ -301,7 +301,7 @@ test('an open drilled run is read again after Stop or an answered gate, and when
   click('Stop');
   await screen.answer('pipeline.stop', { ok: true });
   expect(screen.calls('triggers.runs')).toHaveLength(3);
-  await screen.answer('triggers.runs', { runs: [run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] })] });
+  await screen.answer('triggers.runs', { runs: [run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] })], total: 1, next: null });
   click('Approve', output());
   await screen.answer('pipeline.resolve', { ok: true });
   expect(screen.calls('triggers.runs')).toHaveLength(4);
@@ -353,7 +353,7 @@ test('mobile renders FlatList -> Trigger DrillPage -> Run DrillPage -> Back -> B
   expect(screen.calls('triggers.markRead')).toHaveLength(1);
   expect(document.querySelector('h1')?.textContent).toBe('Research');
   expect(button('Run now').disabled).toBe(true);
-  await screen.answer('triggers.runs', { runs: [RUNNING, FAILED] });
+  await screen.answer('triggers.runs', { runs: [RUNNING, FAILED], total: 1, next: null });
   expect(flatRows('Run history')).toHaveLength(2);
   // Push Level 3 (Run DrillPage)
   await press(flatRows('Run history')[0]);
@@ -455,4 +455,16 @@ test('reminders are grouped into upcoming and recently sent; a sent one is dismi
   expect(screen.calls('triggers.cancelReminder')).toEqual([{ input: { reminderId: 'rem-2' }, projectId: 'p1' }]);
   click('Clear sent');
   expect(screen.calls('triggers.clearSentReminders')).toEqual([{ input: {}, projectId: 'p1' }]);
+});
+
+test('run history loads older runs by cursor and counts every run', async () => {
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1, ...NONE });
+  await screen.answer('triggers.runs', { runs: [RUNNING], total: 2, next: '5:old' });
+  await act(async () => click('Load more (1 of 2)'));
+  expect(screen.calls('triggers.runs').at(-1)).toEqual({ input: { triggerId: EVENT_ID, limit: 10, cursor: '5:old' }, projectId: 'p1' });
+  await screen.answer('triggers.runs', { runs: [FAILED], total: 2, next: null });
+  expect(flatRows('Run history')).toHaveLength(2);
+  expect(document.body.textContent).not.toContain('Load more');
 });

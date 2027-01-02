@@ -5,6 +5,7 @@ import { linkedKeyColumn, linkedKeyOf, type SqlConnection } from '@relay-v3/stor
 import { isDeepStrictEqual } from 'node:util';
 import { readPairDiff, type DiffPlaces } from '../git/diff';
 import type { ViewSource } from '../views/hub';
+import { FINISHED_WORKSPACES_LISTED } from '../views/plan';
 import type { WorktreeSessionService } from './service';
 
 type Workspaces = Extract<RpcOutput<'git.workspace'>, { op: 'list' }>['workspaces'];
@@ -13,8 +14,6 @@ type StartOutput = Extract<RpcOutput<'git.workspace'>, { op: 'start' }>;
 type Listing = { readonly workspaces: Workspaces };
 type Row = Omit<Workspaces[number], 'state' | 'ticket' | 'unread'> & { readonly ticketJson: string | null; readonly unread: number };
 
-/** Finished workspaces listed beside the ones being worked in. */
-const FINISHED_LISTED = 20;
 const COLUMNS = `SELECT w.session_id AS sessionId, coalesce(s.title, '') AS title, w.milestone_id AS milestoneId, w.slice_id AS sliceId,
   coalesce(x.branch, 'pair/' || w.session_id) AS branch, w.created_at AS createdAt, w.handed_off_at AS handedOffAt, w.discarded_at AS discardedAt,
   w.locked_for_lead_at AS lockedForLeadAt, s.last_notify_ordinal > s.last_read_ordinal AS unread,
@@ -22,7 +21,7 @@ const COLUMNS = `SELECT w.session_id AS sessionId, coalesce(s.title, '') AS titl
   FROM worktree_sessions AS w JOIN sessions AS s ON s.id = w.session_id
   LEFT JOIN worktrees AS x ON x.id = 'pair-' || w.session_id`;
 const WORKING = `${COLUMNS} WHERE w.handed_off_at IS NULL AND w.discarded_at IS NULL ORDER BY w.created_at DESC, w.session_id`;
-const FINISHED = `${COLUMNS} WHERE w.handed_off_at IS NOT NULL OR w.discarded_at IS NOT NULL ORDER BY w.created_at DESC, w.session_id LIMIT ${FINISHED_LISTED}`;
+const FINISHED = `${COLUMNS} WHERE w.handed_off_at IS NOT NULL OR w.discarded_at IS NOT NULL ORDER BY w.created_at DESC, w.session_id LIMIT ${FINISHED_WORKSPACES_LISTED}`;
 
 function stateOf({ discardedAt, handedOffAt, lockedForLeadAt }: Pick<Row, 'discardedAt' | 'handedOffAt' | 'lockedForLeadAt'>): Workspaces[number]['state'] {
   if (discardedAt !== null) return 'discarded';

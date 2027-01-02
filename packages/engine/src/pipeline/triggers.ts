@@ -11,7 +11,7 @@ import { triggerReceiver, type ProjectConnection } from '../events/listeners';
 import type { EventFacts } from '../views/triggers-view';
 import { OBJECTIVE_MAX_CHARS, type PlaybookRunner } from './playbook-runner';
 import type { ReadBlob } from '../views/chat-items';
-import { readTriggerRuns, runStatusOf, type TriggerRunItem } from './trigger-runs';
+import { readTriggerRuns, runStatusOf } from './trigger-runs';
 
 /**
  * A trigger as it is listed: `nextFireAt` only for an enabled schedule, `lastRunStatus` that of the run it last started,
@@ -248,9 +248,9 @@ export class TriggerEngine {
     });
   }
 
-  /** The trigger's newest `limit` (1–20) runs, newest first, with their steps, records, cost and report preview. */
-  runs(triggerId: TriggerId, limit = DEFAULT_RUNS_LIMIT): Promise<TriggerRunItem[]> {
-    return readTriggerRuns(this.conn, triggerId, limit, this.options.recordsDir, this.options.readBlob);
+  /** A page of the trigger's runs, newest first, with their steps, records, cost and report preview. */
+  runs(triggerId: TriggerId, limit = DEFAULT_RUNS_LIMIT, cursor?: string): ReturnType<typeof readTriggerRuns> {
+    return readTriggerRuns(this.conn, triggerId, limit, this.options.recordsDir, this.options.readBlob, cursor);
   }
 
   /** Runs the trigger once now, enabled or not and cooling down or not; throws when a run of it is still open or its workflow cannot run. */

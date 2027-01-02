@@ -3,21 +3,29 @@ import { describeSurface } from '../transport/error';
 import type { RpcOutput, RenderedSurface } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
-import { IconButton } from './relay/Button';
+import { Button, IconButton } from './relay/Button';
 import { Input } from './relay/Form';
 
 type ChatSearchResult = RpcOutput<'chat.search'>;
 type Match = ChatSearchResult['matches'][number];
 
 interface ChatSearchBarProps {
-  /** Searches this chat's messages (`chat.search`), newest first. */
-  readonly search: (query: string) => Promise<ChatSearchResult>;
+  /** Searches this chat's messages (`chat.search`), newest first; `before` a match's ordinal, the ones older than it. */
+  readonly search: (query: string, before?: number) => Promise<ChatSearchResult>;
   /** Counts each time search is asked for: the cursor goes (back) into the box, its text selected. */
   readonly focus: number;
   /** Shows the message a match is in, by its id, loading the items around its ordinal when they are not loaded. */
   readonly onJump: (match: Pick<Match, 'itemId' | 'ordinal'>) => void;
   readonly onClose: () => void;
 }
+
+interface SearchState {
+  readonly query: string;
+  readonly result: ChatSearchResult | null;
+  readonly error: RenderedSurface | null;
+  readonly loading: boolean;
+}
+const NO_SEARCH: SearchState = { query: '', result: null, error: null, loading: false };
 
 /** How long typing must pause before the chat is searched. */
 const SEARCH_DEBOUNCE_MS = 150;
@@ -33,7 +41,7 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
     box.current?.focus();
     box.current?.select();
   }, [focus]);
-  const { result, error } = useDebouncedSearch(search, query.trim());
+  const { result, error, more, loading, loadMore } = useDebouncedSearch(search, query.trim());
   const [at, setAt] = useState<number | null>(null);
   const matches = result?.matches ?? [];
   const go = (index: number) => {
@@ -42,7 +50,11 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
     setAt(index);
     onJump(match);
   };
-  const step = (by: 1 | -1) => go(at === null ? 0 : (at + by + matches.length) % matches.length);
+  const step = (by: 1 | -1) => {
+    // Past the oldest loaded match, the next page is read rather than wrapping back to the newest.
+    if (by === 1 && more && at === matches.length - 1) return loadMore();
+    go(at === null ? 0 : (at + by + matches.length) % matches.length);
+  };
   const onEnter = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') return;
     event.preventDefault();
@@ -80,6 +92,11 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
         </div>
         {error !== null && <OwnerSurface variant="inline" surface={error} />}
         {matches.length > 0 && <MatchList matches={matches} at={at} onPick={go} />}
+        {more && (
+          <Button size="sm" variant="ghost" className="self-start" loading={loading} onClick={loadMore}>
+            Load more ({matches.length} of {result?.total})
+          </Button>
+        )}
       </div>
     </section>
   );
@@ -112,16 +129,16 @@ function MatchList({ matches, at, onPick }: { readonly matches: readonly Match[]
   );
 }
 
-/** The answer to `query` once typing pauses; an answer to an older query never replaces a newer one. */
+/** The answer to `query` once typing pauses, and its older pages; an answer to an older query never replaces a newer one. */
 function useDebouncedSearch(search: ChatSearchBarProps['search'], query: string) {
-  const [state, setState] = useState<{ readonly query: string; readonly result: ChatSearchResult | null; readonly error: RenderedSurface | null }>({ query: '', result: null, error: null });
+  const [state, setState] = useState<SearchState>(NO_SEARCH);
   useEffect(() => {
     if (query === '') return undefined;
     let live = true;
     const timer = setTimeout(() => {
       search(query).then(
-        (result) => live && setState({ query, result, error: null }),
-        (failure: unknown) => live && setState({ query, result: null, error: describeSurface(failure) }),
+        (result) => live && setState({ ...NO_SEARCH, query, result }),
+        (failure: unknown) => live && setState({ ...NO_SEARCH, query, error: describeSurface(failure) }),
       );
     }, SEARCH_DEBOUNCE_MS);
     return () => {
@@ -129,5 +146,19 @@ function useDebouncedSearch(search: ChatSearchBarProps['search'], query: string)
       clearTimeout(timer);
     };
   }, [search, query]);
-  return state.query === query ? state : { result: null, error: null };
+  const shown = state.query === query ? state : NO_SEARCH;
+  const { result, loading } = shown;
+  const oldest = result?.matches.at(-1);
+  const more = result !== null && oldest !== undefined && result.matches.length < result.total;
+  const loadMore = () => {
+    if (!more || loading) return;
+    // Applied only to the answer it pages, so a newer search is never extended by an older one.
+    const apply = (next: (now: SearchState) => SearchState) => setState((now) => (now.result === result ? next(now) : now));
+    setState((now) => ({ ...now, loading: true, error: null }));
+    search(query, oldest.ordinal).then(
+      (page) => apply((now) => ({ ...now, loading: false, result: { total: page.total, matches: [...result.matches, ...page.matches] } })),
+      (failure: unknown) => apply((now) => ({ ...now, loading: false, error: describeSurface(failure) })),
+    );
+  };
+  return { result, error: shown.error, more, loading, loadMore };
 }

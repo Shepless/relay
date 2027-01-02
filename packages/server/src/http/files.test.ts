@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { rmSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { fileRoute } from './files';
@@ -25,7 +25,12 @@ test('file search and range serving skip .git, node_modules and build output, an
   const base = await serve({ '/api/file/*': fileRoute((id) => (id === 'p-a' ? root : null), {}) });
 
   const found = (await (await fetch(`${base}/api/file/p-a/?q=app`)).json()) as { matches: string[] };
+  expect(found).toMatchObject({ truncated: false });
   expect(found.matches.sort()).toEqual(['src/app', 'src/app/app.ts']);
+  for (let n = 0; n < 201; n += 1) writeFileSync(join(root, `hit-${n}`), '');
+  const many = (await (await fetch(`${base}/api/file/p-a/?q=hit`)).json()) as { matches: string[]; truncated: boolean };
+  expect([many.matches.length, many.truncated]).toEqual([200, true]);
+  for (let n = 0; n < 201; n += 1) rmSync(join(root, `hit-${n}`));
   const listed = (await (await fetch(`${base}/api/file/p-a/`)).json()) as { entries: { name: string }[] };
   expect(listed.entries.map((entry) => entry.name)).toEqual(['src']);
 

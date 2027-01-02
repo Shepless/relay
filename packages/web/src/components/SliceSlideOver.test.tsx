@@ -690,3 +690,23 @@ test('work-detail-pr-section: a related fix before push points to the original w
   expect(panel('Related fix #14')).toBeUndefined();
   expect(hrefs()).toContain('https://github.com/o/r/pull/15');
 });
+
+test('Timeline loads older attempts and events, numbering attempts from the whole total', async () => {
+  const screen = await open();
+  const run = (n: number) => ({ runId: `4444444${n}-4444-4444-8444-444444444444`, sliceId: SLICE, sessionId: null, step: 'build', status: 'succeeded', startedAt: n * 100, endedAt: n * 100 + 1, steps: [] });
+  await screen.show(detail({ more: true, events: [{ at: 900, kind: 'queued', detail: 'newest' }] }));
+  await screen.answer('pipeline.runs', { more: true, total: 3, runs: [run(3)] });
+  tab('Timeline');
+  const timeline = () => document.querySelector('[aria-label="Timeline"]')!.textContent;
+  expect(timeline()).toContain('Attempt 3');
+  expect(document.body.textContent).toContain('Showing 1 of 3 attempts');
+  click('Load older');
+  expect(screen.calls('pipeline.runs').at(-1)).toEqual({ scope: 'list', sliceId: SLICE, before: 300 });
+  expect(screen.calls('pipeline.slice').at(-1)).toEqual({ sliceId: SLICE, before: 900 });
+  await screen.answer('pipeline.runs', { more: false, total: 3, runs: [run(2), run(1)] });
+  await screen.answer('pipeline.slice', detail({ more: false, events: [{ at: 50, kind: 'queued', detail: 'oldest' }] }));
+  expect(timeline()).toContain('Attempt 1');
+  expect(timeline()).toContain('oldest');
+  expect(timeline()).toContain('newest');
+  expect(document.body.textContent).not.toContain('Load older');
+});

@@ -128,8 +128,11 @@ export const TRIGGER_PROCEDURES = {
   'triggers.toggle': procedure(object({ triggerId, enabled: boolean() }), done),
   /** Fires a trigger once now, as a test: starts its workflow on its objective and answers the run, leaving its cooldown and last fired time alone. */
   'triggers.test': procedure(object({ triggerId }), object({ runId })),
-  /** A trigger's newest runs (default 10, at most 20), newest first. */
-  'triggers.runs': procedure(object({ triggerId, limit: optional(number({ integer: true, min: 1, max: TRIGGER_RUNS_MAX })) }), object({ runs: array(triggerRun) })),
+  /** A trigger's runs, newest first, a page at a time (default 10, at most 20): `next` passed back as `cursor` reads the older ones, `total` counts them all. */
+  'triggers.runs': procedure(
+    object({ triggerId, limit: optional(number({ integer: true, min: 1, max: TRIGGER_RUNS_MAX })), cursor: optional(string(1)) }),
+    object({ runs: array(triggerRun), total: count, next: nullable(string()) }),
+  ),
   /** Marks a trigger's output read as of now, clearing its `unread` until a run of it ends after this. */
   'triggers.markRead': procedure(object({ triggerId }), done),
   /** Cancels and deletes a chat's scheduled reminder. */

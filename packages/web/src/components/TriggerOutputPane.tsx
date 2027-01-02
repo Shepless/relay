@@ -32,8 +32,24 @@ type TriggerRun = RpcOutput<'triggers.runs'>['runs'][number];
 type RunStep = TriggerRun['steps'][number];
 type RecordArtifact = Extract<TurnArtifact, { readonly type: 'doc' | 'upload' | 'report' | 'design' | 'screenshot' }>;
 
-/** How many of a trigger's runs the history shows: the newest, enough to compare without paging. */
+/** How many of a trigger's runs one page of the history reads. */
 const RUNS_SHOWN = 10;
+
+/** The runs read so far, newest first: how many there are in all, and the cursor of the older ones. */
+interface RunPages {
+  readonly runs: readonly TriggerRun[];
+  readonly total: number;
+  readonly next: string | null;
+}
+
+/** A fresh newest page over what was read: its runs replace theirs, and the older pages stay while the two still meet. */
+function withNewest(was: RunPages | null, page: RunPages): RunPages {
+  const fresh = new Set(page.runs.map((run) => run.runId));
+  if (was === null || !was.runs.some((run) => fresh.has(run.runId))) return page;
+  const oldest = page.runs.at(-1)?.createdAt ?? 0;
+  const older = was.runs.filter((run) => !fresh.has(run.runId) && run.createdAt <= oldest);
+  return older.length === 0 ? page : { runs: [...page.runs, ...older], total: page.total, next: was.next };
+}
 
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const cooldownText = (ms: number): string => (ms === 0 ? 'No cooldown' : `Cooldown ${duration(ms)}`);
@@ -56,7 +72,7 @@ export function UnreadDot() {
 }
 
 /** Reset only the selected trigger's state, keeping the rail mounted. Each visit owns its RPC replies, even on A → B → A. */
-function useTriggerState<T extends string | boolean | number | readonly TriggerRun[] | RenderedSurface | null>(triggerId: Trigger['triggerId'], initial: T) {
+function useTriggerState<T extends string | boolean | number | RunPages | RenderedSurface | null>(triggerId: Trigger['triggerId'], initial: T) {
   const [{ owner, value }, setState] = useState({ owner: { triggerId }, value: initial });
   if (owner.triggerId !== triggerId) setState({ owner: { triggerId }, value: initial });
   const update = useCallback((next: SetStateAction<T>) => {
@@ -76,22 +92,39 @@ function useTriggerState<T extends string | boolean | number | readonly TriggerR
 export function useTriggerRuns(projectId: string, trigger: Trigger) {
   const socket = useTransport();
   const { triggerId, lastRunId, lastRunStatus } = trigger;
-  const [runs, setRuns] = useTriggerState<readonly TriggerRun[] | null>(triggerId, null);
+  const [pages, setPages] = useTriggerState<RunPages | null>(triggerId, null);
+  const [loadingMore, setLoadingMore] = useTriggerState<boolean>(triggerId, false);
   const [error, setError] = useTriggerState<RenderedSurface | null>(triggerId, null);
   const [asked, setAsked] = useTriggerState<number>(triggerId, 0);
   useEffect(() => {
     let current = true;
     setError(null);
     socket.call('triggers.runs', { triggerId, limit: RUNS_SHOWN }, projectId).then(
-      (out) => current && setRuns(out.runs),
+      (out) => current && setPages((was) => withNewest(was, out)),
       (failure: unknown) => current && setError(describeSurface(failure)),
     );
     return () => {
       current = false;
     };
-  }, [socket, projectId, triggerId, lastRunId, lastRunStatus, asked, setRuns, setError]);
+  }, [socket, projectId, triggerId, lastRunId, lastRunStatus, asked, setPages, setError]);
   const reload = useCallback(() => setAsked((count) => count + 1), [setAsked]);
-  return { runs, error, reload };
+  const cursor = pages?.next ?? null;
+  const loadMore = () => {
+    if (cursor === null || loadingMore) return;
+    setLoadingMore(true);
+    setError(null);
+    socket.call('triggers.runs', { triggerId, limit: RUNS_SHOWN, cursor }, projectId).then(
+      (out) => {
+        setPages((was) => (was === null || was.next !== cursor ? was : { runs: [...was.runs, ...out.runs], total: out.total, next: out.next }));
+        setLoadingMore(false);
+      },
+      (failure: unknown) => {
+        setError(describeSurface(failure));
+        setLoadingMore(false);
+      },
+    );
+  };
+  return { runs: pages?.runs ?? null, total: pages?.total ?? 0, more: cursor !== null, loadMore, loadingMore, error, reload };
 }
 
 /**
@@ -304,10 +337,15 @@ function RunHistory({ history, onOpenRun }: { readonly history: TriggerHistorySt
   return (
     <>
       {failed}
-      <FlatGroup label="Run history" count={runs.length} className="pb-4">
+      <FlatGroup label="Run history" count={history.total} className="pb-4">
         <FlatList aria-label="Run history">
           {runs.map((run) => <RunRow key={run.runId} run={run} onOpen={() => onOpenRun(run.runId)} />)}
         </FlatList>
+        {history.more && (
+          <Button size="sm" variant="ghost" className="self-start" loading={history.loadingMore} onClick={history.loadMore}>
+            Load more ({runs.length} of {history.total})
+          </Button>
+        )}
       </FlatGroup>
     </>
   );

@@ -262,7 +262,7 @@ const addQuick = (conn: SqlConnection, id: string, state: string, updatedAt: num
     VALUES (?, ?, 0, ?, 'quick', ?, ?, ?, ?, 1, ?)`)
     .run(id, `Task ${id}`, state, `Fix ${'it '.repeat(200)}`, holdCode, holdCode && 'held', holdCode && 5, updatedAt);
 
-test('quick tasks list every unfinished task and the 50 newest finished in one indexed statement, past a long history', async () => {
+test('quick tasks list every unfinished task, the 50 newest finished and any a Prototype handed off, with the finished total', async () => {
   const conn = benchmarkProject();
   conn.db.exec('BEGIN');
   addQuick(conn, 'active', 'active', 1);
@@ -273,12 +273,25 @@ test('quick tasks list every unfinished task and the 50 newest finished in one i
   for (let n = 1; n <= 2_000; n += 1) addQuick(conn, `done${n}`, n % 2 ? 'completed' : 'released', 10 + n);
   conn.db.exec('COMMIT');
   let sql = '';
-  const allowScans = { s: 'only the finished arm walks slices_standalone in order, stopping at its LIMIT (asserted below)' };
-  const { tasks } = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => quickTasksSource({ prepare: (text) => db.prepare(sql = text) }).load());
+  // A Prototype handed off the oldest task, long since pushed past the newest 50.
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('proto', 'Coder', 'claude', 'open', 1, 1);
+    INSERT INTO worktree_sessions (session_id, slice_id, handed_off_at, created_at) VALUES ('proto', 'done1', 2, 1)`);
+  const allowScans = {
+    s: 'only the finished arm walks slices_standalone in order, stopping at its LIMIT (asserted below)',
+    slices: 'the finished total, counted from its partial index once more than 50 have finished',
+    worktree_sessions: 'one row per Prototype, as the worktrees view reads them',
+  };
+  const { tasks, finishedTotal } = await withinBudget(conn.db, { maxQueries: 3, allowScans }, (db) => quickTasksSource({
+    prepare: (text) => {
+      if (sql === '') sql = text;
+      return db.prepare(text);
+    },
+  }).load());
+  expect(finishedTotal).toBe(2_000);
   const details = (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail);
   expect(details.filter((detail) => /^SCAN s\b/.test(detail))).toEqual(['SCAN s USING INDEX slices_active_quick']);
 
-  expect(tasks.map((task) => task.sliceId)).toEqual([...Array.from({ length: 50 }, (_, i) => `done${2_000 - i}`), 'held', 'queued', 'active']);
+  expect(tasks.map((task) => task.sliceId)).toEqual([...Array.from({ length: 50 }, (_, i) => `done${2_000 - i}`), 'done1', 'held', 'queued', 'active']);
   expect(tasks.at(-3)).toMatchObject({ hold: { code: 'stopped', reason: 'held', since: 5 }, workflowSlug: 'quick' });
   expect(tasks.at(-1)?.intent).toHaveLength(200);
 });

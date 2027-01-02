@@ -431,7 +431,7 @@ export class ChatReads {
  * Chat `sessionId`'s messages matching `query`, newest first, through the search index (`searchChatItems`): an ACP
  * text run is the assistant message it shows as.
  */
-export function searchChat(conn: SqlConnection, { sessionId, query, limit }: RpcInput<'chat.search'>): RpcOutput<'chat.search'> {
-  const { matches, total } = searchChatItems(conn, sessionId, query, limit ?? PAGE);
+export function searchChat(conn: SqlConnection, { sessionId, query, limit, before }: RpcInput<'chat.search'>): RpcOutput<'chat.search'> {
+  const { matches, total } = searchChatItems(conn, sessionId, query, limit ?? PAGE, before);
   return { total, matches: matches.map((match) => ({ ...match, kind: match.kind === 'user_message' ? 'user_message' : 'assistant_message' })) };
 }

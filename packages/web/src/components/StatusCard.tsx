@@ -133,7 +133,7 @@ export function StatusCard({ projectId, context, running, compacting, providers,
             <span className="text-muted-foreground">Loading…</span>
           ) : (
             <span className="min-w-0 truncate">
-              {work.running.length} running · {work.owner.length} need you · {work.queued.length} queued
+              {work.running.length} running · {work.owner.length} need you · {work.queuedTotal} queued
             </span>
           )}
         </Row>

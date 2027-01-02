@@ -376,8 +376,8 @@ test('runs() reads a bounded history in at most 4 queries, whole without a chat 
   writeFileSync(join(dir, 'escape.md'), 'secret');
 
   const errors = vi.spyOn(console, 'error');
-  const history = await withinBudget(conn.db, { maxQueries: 4, allowScans: { json_each: 'the at most 20 run ids and chats passed in' } }, (db) =>
-    new TriggerEngine({ readBlob: () => '', conn: plainConnection(db), playbooks, workflows: () => [PROBE], recordsDir: join(dir, 'records') }).runs(triggerId));
+  const history = await withinBudget(conn.db, { maxQueries: 5, allowScans: { json_each: 'the at most 20 run ids and chats passed in' } }, async (db) =>
+    (await new TriggerEngine({ readBlob: () => '', conn: plainConnection(db), playbooks, workflows: () => [PROBE], recordsDir: join(dir, 'records') }).runs(triggerId)).runs);
   expect(errors).not.toHaveBeenCalled();
   errors.mockRestore();
 
@@ -394,8 +394,14 @@ test('runs() reads a bounded history in at most 4 queries, whole without a chat 
   expect(escape).toMatchObject({ reportPath: 'reports/../../escape.md', reportMarkdown: null });
   expect(stopped).toMatchObject({ error: 'Stopped by the owner', reportPath: null, steps: [{ name: 'think', status: 'stopped', artifacts: [] }] });
 
-  expect((await triggers.runs(triggerId, 2)).map((run) => run.runId)).toEqual(['run-escape', 'run-failed']);
+  expect((await triggers.runs(triggerId, 2)).runs.map((run) => run.runId)).toEqual(['run-escape', 'run-failed']);
   await expect(triggers.runs(triggerId, 21)).rejects.toThrow('limit must be a whole number from 1 to 20');
+
+  // Paging reaches every run once, and each page reports the whole count.
+  const first = await triggers.runs(triggerId, 3);
+  const rest = await triggers.runs(triggerId, 3, first.next!);
+  expect([...first.runs, ...rest.runs].map((run) => run.runId)).toEqual(['run-escape', 'run-failed', 'run-done', carded]);
+  expect([first.total, rest.total, rest.next]).toEqual([4, 4, null]);
 });
 
 test('a scheduled run whose model is rejected with no Lead chat open keeps its cause for the trigger history and the work rail', async () => {
@@ -408,7 +414,7 @@ test('a scheduled run whose model is rejected with no Lead chat open keeps its c
   await waitUntil(() => runs(conn)[0]?.open === 0);
 
   expect(runs(conn)).toMatchObject([{ chat: null }]);
-  const [failed] = await triggers.runs(triggerId);
+  const [failed] = (await triggers.runs(triggerId)).runs;
   expect(failed).toMatchObject({ state: 'failed', cause: 'auth' });
   const rail = workRailSource(conn, undefined, failed!.runId).load();
   expect(rail.run).toMatchObject({ triggerId, state: 'failed', cause: 'auth' });
@@ -428,7 +434,7 @@ test('a run parked at its gate reads awaiting_gate, with its gate step waiting a
 
   conn.prepare("UPDATE workflow_triggers SET last_run_id = 'run-parked' WHERE id = ?").run(triggerId);
 
-  const [parked] = await triggers.runs(triggerId);
+  const [parked] = (await triggers.runs(triggerId)).runs;
   expect(parked).toMatchObject({ state: 'awaiting_gate', endedAt: null, durationMs: null });
   expect(parked?.steps.map((step) => [step.name, step.status])).toEqual([['think', 'succeeded'], ['approve', 'waiting'], ['publish', 'pending']]);
   expect(triggers.list().find((each) => each.triggerId === triggerId)).toMatchObject({ lastRunStatus: 'awaiting_gate' });
@@ -447,7 +453,7 @@ test('a gate and step the owner sent back read pending while redone and waiting 
   addDispatch('dr1', 'think', 1, 'revised');
   addDispatch('dr2', 'approve', 1, 'revised');
   addDispatch('dr3', 'publish', 1, 'interrupted');
-  const statuses = async () => (await triggers.runs(triggerId))[0]?.steps.map((step) => [step.name, step.status]);
+  const statuses = async () => (await triggers.runs(triggerId)).runs[0]?.steps.map((step) => [step.name, step.status]);
   expect(await statuses()).toEqual([['think', 'pending'], ['approve', 'pending'], ['publish', 'pending']]);
 
   addDispatch('dr4', 'think', 2, 'succeeded');

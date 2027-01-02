@@ -267,7 +267,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   { name: 'triggers.remove', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
   { name: 'triggers.toggle', input: { triggerId: TRIGGER, enabled: false }, output: { ok: true }, bad: { triggerId: TRIGGER }, badPath: '$.enabled' },
   { name: 'triggers.test', input: { triggerId: TRIGGER }, output: { runId: RUN }, bad: { triggerId: TRIGGER, cooldown: 0 }, badPath: '$.cooldown' },
-  { name: 'triggers.runs', input: { triggerId: TRIGGER, limit: 20 }, output: { runs: [TRIGGER_RUN] }, bad: { triggerId: TRIGGER, limit: 21 }, badPath: '$.limit' },
+  { name: 'triggers.runs', input: { triggerId: TRIGGER, limit: 20 }, output: { runs: [TRIGGER_RUN], total: 1, next: null }, bad: { triggerId: TRIGGER, limit: 21 }, badPath: '$.limit' },
   {
     name: 'integrations.connections',
     input: { op: 'add', integrationKey: 'docker-registry', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme', scheme: 'https' }, secret: 'token' },

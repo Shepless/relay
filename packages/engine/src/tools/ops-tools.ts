@@ -117,13 +117,13 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
       if (!copy) return { sliceId, copy: null };
       return {
         sliceId, copy: { id: copy.id, path: copy.path, branch: copy.branch, state: copy.state },
-        status: await statusLines(copy.path),
+        ...await statusOf(copy.path),
         commits: (await runGit(copy.path, ['log', '--oneline', `${copy.baseCommit}..HEAD`])).split('\n').filter(Boolean),
       };
     }
     const hasCommit = await gitTest(repoDir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
     return {
-      branch: (await currentBranch(repoDir))?.replace('refs/heads/', '') ?? null, hasCommit, status: await statusLines(repoDir),
+      branch: (await currentBranch(repoDir))?.replace('refs/heads/', '') ?? null, hasCommit, ...await statusOf(repoDir),
       stashes: (await runGit(repoDir, ['stash', 'list', '--format=%gd %s'])).split('\n').filter(Boolean),
       copies: conn.prepare(LIVE_COPIES).all(),
     };
@@ -204,9 +204,11 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
   };
 }
 
-/** `git status` in `cwd`, short, at most STATUS_LINES lines. */
-async function statusLines(cwd: string): Promise<string[]> {
-  return (await runGit(cwd, ['status', '--porcelain=v1', '--untracked-files=normal'])).split('\n').filter(Boolean).slice(0, STATUS_LINES);
+/** `git status` in `cwd`, short. Past STATUS_LINES lines it is cut, and `statusTruncated` says how many there are. */
+async function statusOf(cwd: string): Promise<{ status: string[]; statusTruncated?: { shown: number; total: number } }> {
+  const lines = (await runGit(cwd, ['status', '--porcelain=v1', '--untracked-files=normal'])).split('\n').filter(Boolean);
+  if (lines.length <= STATUS_LINES) return { status: lines };
+  return { status: lines.slice(0, STATUS_LINES), statusTruncated: { shown: STATUS_LINES, total: lines.length } };
 }
 
 interface ActiveProcessRow {

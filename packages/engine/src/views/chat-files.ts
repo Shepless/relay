@@ -23,7 +23,10 @@ export function chatFileHandlers(repoDir: string): Pick<RpcHandlerMap, 'chat.fil
         return { files: found.flat() };
       }
       if (input.op === 'read') return { files: [await read(root, input.path)] };
-      if (input.op === 'search') return { files: (await search(root, input.query.toLowerCase())).map((path) => ({ path, content: null })) };
+      if (input.op === 'search') {
+        const { matches, truncated } = await search(root, input.query.toLowerCase());
+        return { files: matches.map((path) => ({ path, content: null })), ...(truncated ? { truncated } : {}) };
+      }
       throw new Error('This engine does not read a chat\'s worktree yet');
     },
   };
@@ -57,19 +60,22 @@ async function resolveInside(root: string, path: string): Promise<string | null>
   return inside.split(sep).some((part) => SKIPPED.has(part)) ? null : real;
 }
 
-/** Paths from the root whose name contains `q`, breadth first; links and skipped folders are left out, as `read` refuses them. */
-async function search(root: string, q: string): Promise<string[]> {
+/**
+ * Paths from the root whose name contains `q`, breadth first; links and skipped folders are left out, as `read` refuses them.
+ * `truncated` says a cap stopped the search.
+ */
+async function search(root: string, q: string): Promise<{ matches: string[]; truncated: boolean }> {
   const matches: string[] = [];
   const queue = [root];
   let visits = 0;
   for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
     for await (const entry of await opendir(folder)) {
-      if (++visits > SEARCH_VISITS || matches.length >= SEARCH_RESULTS) return matches;
+      if (++visits > SEARCH_VISITS || matches.length >= SEARCH_RESULTS) return { matches, truncated: true };
       if (SKIPPED.has(entry.name) || entry.isSymbolicLink()) continue;
       const path = join(folder, entry.name);
       if (entry.name.toLowerCase().includes(q)) matches.push(relative(root, path).split(sep).join('/'));
       if (entry.isDirectory()) queue.push(path);
     }
   }
-  return matches;
+  return { matches, truncated: false };
 }

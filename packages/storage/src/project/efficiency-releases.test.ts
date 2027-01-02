@@ -222,7 +222,7 @@ test('slice waterfall: the newest run by default, run-wide totals, check phases 
   expect(water.steps[0]?.summary).toHaveLength(500);
   const [build, test, merge] = water.steps;
   expect(build?.checkRuns).toEqual([expect.objectContaining({ phase: 'baseline', outcome: 'failed' })]);
-  expect(test?.checkRuns).toHaveLength(20); // 25 ran, 20 shown: that is why `truncated` is set
+  expect(test?.checkRuns).toHaveLength(25); // all shown; `truncated` is the clipped summary
   expect(test?.checkRuns[0]).toMatchObject({ cwd: '.', phase: 'initial', durationMs: 100, leaseWaitMs: 10, cpuMs: 90, peakRssMb: 512, peakProcs: 4, classification: 'passed' });
   expect(merge?.checkRuns).toEqual([expect.objectContaining({ phase: 'merge_retest', outcome: 'failed', classification: 'tests_failed', leaseWaitMs: null, cpuMs: null })]);
   // That merge has no merge check record (legacy): a re-test. Its basis decides otherwise: as built is a first check, rebased a re-test.

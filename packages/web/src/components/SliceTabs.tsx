@@ -42,6 +42,16 @@ export const sliceTabItems = [
   { value: 'timeline', label: 'Timeline' },
 ] as const;
 
+interface TimelineHistory {
+  readonly events: Detail['events'];
+  readonly more: boolean;
+  /** Every run of the slice, loaded or not. */
+  readonly total: number;
+  readonly busy: boolean;
+  readonly error: RenderedSurface | null;
+  readonly load: () => void;
+}
+
 interface SliceTabPanelProps {
   readonly projectId: string;
   readonly tab: SliceTab;
@@ -55,6 +65,8 @@ interface SliceTabPanelProps {
   readonly plan: string | undefined;
   /** The slice's runs, newest first, or null while they are read. */
   readonly runs: readonly Run[] | null;
+  /** The events read so far (older pages included), how many runs there are in all, and how to read older ones. */
+  readonly history: TimelineHistory;
   readonly deps: readonly SliceDep[];
   readonly onOpenSlice: (sliceId: SliceId) => void;
   readonly onError: (error: RenderedSurface) => void;
@@ -66,10 +78,10 @@ interface SliceTabPanelProps {
   readonly milestoneLabel?: string | undefined;
 }
 
-export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
+export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, status, plan, runs, history, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
   const markdown = tab === 'plan' || tab === 'checks' ? plan : undefined;
   const read = useMemo(() => (markdown === undefined ? null : readPlan(markdown)), [markdown]);
-  if (tab === 'timeline') return <TimelineTab {...{ projectId, detail, status, diff, runs, onOpenTranscript }} />;
+  if (tab === 'timeline') return <TimelineTab {...{ projectId, detail, status, diff, runs, history, onOpenTranscript }} />;
   if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
   if (tab === 'overview') return <>
     <Overview {...{ projectId, detail, status, runs, branch, notice }} />
@@ -665,9 +677,21 @@ function Attempt({ run, number, waiting, children }: { run: Run; number: number;
   </li>;
 }
 
-type TimelineProps = Pick<SliceTabPanelProps, 'projectId' | 'runs' | 'detail' | 'status' | 'diff' | 'onOpenTranscript'>;
+/** Loads the attempts and events before those shown, and says how many attempts are; a failed load says why. */
+function OlderHistory({ history, shown }: { readonly history: TimelineHistory; readonly shown: number }) {
+  return <>
+    {history.more && <div className="flex flex-wrap items-center gap-2 pb-2">
+      <Button size="sm" variant="ghost" loading={history.busy} onClick={history.load}>Load older</Button>
+      {history.total > shown && <span className="text-xs text-muted-foreground tabular-nums">Showing {shown} of {history.total} attempts</span>}
+    </div>}
+    {history.error !== null && <OwnerSurface variant="inline" className="mb-2" surface={history.error} />}
+  </>;
+}
 
-function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }: TimelineProps) {
+type TimelineProps = Pick<SliceTabPanelProps, 'projectId' | 'runs' | 'history' | 'detail' | 'status' | 'diff' | 'onOpenTranscript'>;
+
+function TimelineTab({ projectId, runs, history, detail: live, status, diff, onOpenTranscript }: TimelineProps) {
+  const detail = { ...live, events: history.events };
   const workers = useWorkerNames(workerIdsOf(runs));
   const machineName = useMachineName();
   const waitingFor = useRailSlice(projectId, detail.sliceId)?.waitingFor;
@@ -687,7 +711,7 @@ function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }
     const metadata = revision?.at === run.startedAt && <RevisionMetadata revision={revision} diff={diff} />;
     // Revisions expose one head per run, produced by its last successful build or repair.
     const edit = steps.findLast(step => step.status === 'succeeded' && (step.type === 'agent' || step.type === 'repair'));
-    rows.push({ at: run.startedAt, row: <Attempt key={run.runId} run={run} number={index + 1} waiting={waiting}>{!edit && metadata}</Attempt> });
+    rows.push({ at: run.startedAt, row: <Attempt key={run.runId} run={run} number={Math.max(0, history.total - runs.length) + index + 1} waiting={waiting}>{!edit && metadata}</Attempt> });
     steps.forEach((step, n) => rows.push({ at: step.startedAt ?? run.startedAt,
       row: <TimelineStep key={step.dispatchId ?? `${run.runId}-${n}`} projectId={projectId} step={step} worker={workers.get(step.workerId ?? '')} machineName={machineName}
         placed={isPlaced(step, waitingFor)} live={run === runs[0] && step.status === 'running' ? slotWaitLabel(waitingFor, status) : undefined} onOpen={onOpenTranscript}>{step === edit && metadata}</TimelineStep>,
@@ -695,5 +719,8 @@ function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }
   }
   if (gate) rows.push({ at: gate.event.at, row: <TimelineStep key="gate" projectId={projectId} step={gate.step} onOpen={onOpenTranscript} /> });
   if (!rows.length) return <EmptyState size="inline" description="No runs yet." />;
-  return <ol aria-label="Timeline">{rows.sort((a, b) => a.at - b.at).map(item => item.row)}</ol>;
+  return <>
+    <OlderHistory history={history} shown={runs.length} />
+    <ol aria-label="Timeline">{rows.sort((a, b) => a.at - b.at).map(item => item.row)}</ol>
+  </>;
 }

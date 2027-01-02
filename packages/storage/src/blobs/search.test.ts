@@ -69,6 +69,9 @@ test('a 10,000-item chat is searched, blob-held messages included, in 2 indexed 
   expect(found.matches[0]?.snippet).toMatch(/^the deploy of release 10000 lorem/);
 
   payloads.write(50_001, JSON.stringify({ text: 'deploy streamed' })); // its last write indexes it
+  const older = searchChatItems(conn, 'lead', 'DEPLOY "release', 5, found.matches.at(-1)!.ordinal);
+  expect([older.total, older.matches.length]).toEqual([found.total, 5]);
+  expect(older.matches[0]!.ordinal).toBeLessThan(found.matches.at(-1)!.ordinal);
   const rolled = searchChatItems(conn, 'lead', 'deploy roll', 5);
   expect(rolled.matches.map((m) => m.itemId)).toEqual([50_000]);
   expect(searchChatItems(conn, 'lead', 'deploy streamed', 5).total).toBe(1);

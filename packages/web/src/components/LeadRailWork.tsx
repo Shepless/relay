@@ -33,6 +33,8 @@ export interface RailWork {
   /** Waiting on the owner: listed in the Inbox, counted by `/status`. */
   readonly owner: readonly RailSlice[];
   readonly queued: readonly RailSlice[];
+  /** The whole queue's size; `queued` lists its start. */
+  readonly queuedTotal: number;
   readonly running: readonly RailSlice[];
   /** The playbook runs under way; one waiting at its gate is in the Inbox. */
   readonly playbooks: readonly RailPlaybook[];
@@ -63,7 +65,7 @@ function railWorkOf(value: ViewValue<'workRail'>): RailWork {
   if (architecture?.sessionId) shownSessions.add(architecture.sessionId);
   const abTests = value.abTests ?? [];
   for (const { sessionIds } of abTests) for (const id of sessionIds) shownSessions.add(id);
-  return { owner, queued, running, playbooks, architecture, abTests, shownSessions };
+  return { owner, queued, queuedTotal: value.queuedTotal ?? queued.length, running, playbooks, architecture, abTests, shownSessions };
 }
 
 /** The project's live work for the Lead rail, from the bounded `workRail` view; null until it first arrives. */
@@ -394,12 +396,13 @@ export function ActiveWork({ running, playbooks, abTests, agents, architecture, 
 }
 
 /** Queued, in queue order: each row opens its slice. */
-export function QueuedWork({ queued, onOpenSlice }: { readonly queued: readonly RailSlice[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
+export function QueuedWork({ queued, total, onOpenSlice }: { readonly queued: readonly RailSlice[]; readonly total: number; readonly onOpenSlice: (sliceId: SliceId) => void }) {
   return (
-    <WorkGroup title="Queued" count={queued.length} queued>
+    <WorkGroup title="Queued" count={total} queued>
       {queued.map((item) => (
         <SliceCard key={item.slice.sliceId} {...item} cue={item.status.kind === 'queued' && item.status.queuePosition !== null ? `#${item.status.queuePosition}` : item.status.label} onOpenSlice={onOpenSlice} />
       ))}
+      {total > queued.length && <p className="caption px-2 py-1 text-muted-foreground tabular-nums">Showing the next {queued.length} of {total}</p>}
     </WorkGroup>
   );
 }

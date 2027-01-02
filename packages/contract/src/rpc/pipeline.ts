@@ -209,7 +209,7 @@ export const PIPELINE_PROCEDURES = {
       detail: optional(nullable(string())),
     }),
   ),
-  /** One slice as it is being built: why it is held, its workflow and steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time).
+  /** One slice as it is being built: why it is held, its workflow and steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time; events of one instant are never split between windows).
    * `evidence` is its newest check runs and reviews or, with `checkRunIds`, exactly those check runs of the slice, however old. */
   'pipeline.slice': procedure(
     object({ sliceId, checkRunIds: optional(checkRunIds), ...page }),
@@ -254,7 +254,8 @@ export const PIPELINE_PROCEDURES = {
       object({ scope: literal('running') }),
       object({ scope: literal('one'), runId }),
     ),
-    object({ runs: array(runSummary), more: boolean() }),
+    /** `total` counts all of a slice's runs, however many this page holds; absent for other scopes. */
+    object({ runs: array(runSummary), more: boolean(), total: optional(count) }),
   ),
   /** The full text a step was handed (`text` is '' and `kind` null for a step from before handoffs were kept). */
   'pipeline.dispatchHandoff': procedure(

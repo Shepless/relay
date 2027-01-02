@@ -302,8 +302,12 @@ export const GLOBAL_PROCEDURES = {
           branch: nullable(name),
           /** The repository's local branches, the checked-out one always among them; a long list is cut. */
           branches: array(name),
+          /** Every local branch, however many `branches` lists. */
+          branchTotal: optional(count),
           /** Its gitignored `.env*` files, as paths within it. */
           envFiles: array(name),
+          /** Every such file found, however many `envFiles` lists. */
+          envFileTotal: optional(count),
           legacyRelay: nullable(legacyRelaySchema),
         }),
       ),

@@ -363,7 +363,7 @@ function triggerActions(triggers: HostToolPlaces['triggers']): Record<string, To
     remove_trigger: withId('triggers.remove'),
     toggle_trigger: (args) => triggers['triggers.toggle'](RPC_CATALOG['triggers.toggle'].input.parse({ triggerId: args.triggerId, enabled: args.enabled })),
     test_trigger: withId('triggers.test'),
-    trigger_runs: (args) => triggers['triggers.runs'](RPC_CATALOG['triggers.runs'].input.parse(defined({ triggerId: args.triggerId, limit: args.limit }))),
+    trigger_runs: (args) => triggers['triggers.runs'](RPC_CATALOG['triggers.runs'].input.parse(defined({ triggerId: args.triggerId, limit: args.limit, cursor: args.cursor }))),
     mark_trigger_read: withId('triggers.markRead'),
   };
 }

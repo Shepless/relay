@@ -20,7 +20,10 @@ type Show = NonNullable<Extract<RpcInput<'external.items'>, { op: 'list' }>['fil
 type Fault = NonNullable<Listed['offline']>;
 /** `offline` is set when GitHub could not be read and the rows are the saved copies of issues already started. */
 type Listing = { readonly status: 'loading' } | { readonly status: 'fault'; readonly message: string }
-  | { readonly status: 'ready'; readonly rows: readonly Issue[]; readonly total: number | null; readonly offline: string | null };
+  | { readonly status: 'ready'; readonly rows: readonly Issue[]; readonly total: number | null; readonly next: string | null; readonly offline: string | null };
+
+/** The next page's read: whether it is under way, and why the last one failed. */
+interface Paging { readonly busy: boolean; readonly failure: string | null }
 
 const SHOWS = [{ value: 'open', label: 'Open' }, { value: 'started', label: 'Started' }, { value: 'mine', label: 'Mine' }] as const;
 
@@ -34,22 +37,43 @@ const faultText = ({ code, message }: Fault): string => (code === 'offline' ? `G
 function useIssues(projectId: string, filter: Show, search: string) {
   const socket = useTransport();
   const [listing, setListing] = useState<Listing>({ status: 'loading' });
+  const [paging, setPaging] = useState<Paging>(IDLE);
   const latest = useRef(0);
+  const ask = useCallback(async (cursor: string | null): Promise<Listing> => {
+    try {
+      const answer = await socket.call('external.items', { op: 'list', filter, ...(search === '' ? {} : { search }), ...(cursor === null ? {} : { cursor }) }, projectId);
+      if (answer.op === 'list') return { status: 'ready', rows: answer.rows, total: answer.total, next: answer.next, offline: answer.offline === undefined ? null : faultText(answer.offline) };
+      return { status: 'fault', message: answer.op === 'fault' ? faultText(answer.fault) : 'GitHub did not answer.' };
+    } catch (failure) {
+      return { status: 'fault', message: messageOf(failure) };
+    }
+  }, [socket, projectId, filter, search]);
   const read = useCallback(async () => {
     const ticket = ++latest.current;
-    let next: Listing;
-    try {
-      const answer = await socket.call('external.items', { op: 'list', filter, ...(search === '' ? {} : { search }) }, projectId);
-      if (answer.op === 'list') next = { status: 'ready', rows: answer.rows, total: answer.total, offline: answer.offline === undefined ? null : faultText(answer.offline) };
-      else next = { status: 'fault', message: answer.op === 'fault' ? faultText(answer.fault) : 'GitHub did not answer.' };
-    } catch (failure) {
-      next = { status: 'fault', message: messageOf(failure) };
-    }
-    if (ticket === latest.current) setListing(next);
-  }, [socket, projectId, filter, search]);
+    setPaging(IDLE);
+    const first = await ask(null);
+    if (ticket === latest.current) setListing(first);
+  }, [ask]);
   useEffect(() => { void read(); }, [read]);
-  return { listing, reload: () => void read() };
+  /** Appends the next page; a failure keeps the rows already read and says why beside the button. */
+  const more = async () => {
+    if (listing.status !== 'ready' || listing.next === null || paging.busy) return;
+    const ticket = latest.current;
+    setPaging({ busy: true, failure: null });
+    const page = await ask(listing.next);
+    if (ticket !== latest.current) return;
+    if (page.status !== 'ready' || page.offline !== null) {
+      setPaging({ busy: false, failure: page.status === 'fault' ? page.message : page.status === 'ready' ? page.offline : null });
+      return;
+    }
+    const seen = new Set(listing.rows.map((row) => row.remoteId));
+    setListing({ ...page, rows: [...listing.rows, ...page.rows.filter((row) => !seen.has(row.remoteId))] });
+    setPaging(IDLE);
+  };
+  return { listing, reload: () => void read(), more: () => void more(), paging };
 }
+
+const IDLE: Paging = { busy: false, failure: null };
 
 function IssueRows({ rows, selected, onSelect }: { readonly rows: readonly Issue[]; readonly selected: string | null; readonly onSelect: (issue: Issue) => void }) {
   return (
@@ -70,10 +94,22 @@ function IssueBody({ listing, reload }: { readonly listing: Exclude<Listing, { s
     : <EmptyState size="panel" tone="error" description={listing.message} action={<Button size="sm" onClick={reload}>Try again</Button>} />;
 }
 
+/** The button for the next page, while there is one. */
+function MoreIssues({ listing, paging, more }: { readonly listing: Listing; readonly paging: Paging; readonly more: () => void }) {
+  if (listing.status !== 'ready' || listing.next === null) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-4 py-2 md:px-0">
+      <Button size="sm" variant="ghost" loading={paging.busy} onClick={more}>Load more</Button>
+      {paging.failure !== null && <span role="alert" className="small text-muted-foreground">{paging.failure}</span>}
+    </div>
+  );
+}
+
 /** How many issues the list holds, and what they are: saved copies while GitHub is out of reach. */
 function countOf(listing: Extract<Listing, { status: 'ready' }>, show: Show): string {
   const what = listing.offline !== null ? 'saved' : show === 'open' ? 'open' : 'shown';
-  return `${listing.total ?? listing.rows.length} ${what}`;
+  const total = listing.total ?? listing.rows.length;
+  return listing.next === null ? `${total} ${what}` : `${listing.rows.length} of ${total} ${what}`;
 }
 
 function OfflineNote({ message }: { readonly message: string }) {
@@ -86,7 +122,7 @@ function GithubBacklog({ projectId }: { readonly projectId: string }) {
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
   const [opened, setOpened] = useState<Issue | null>(null);
-  const { listing, reload } = useIssues(projectId, show, search);
+  const { listing, reload, more, paging } = useIssues(projectId, show, search);
   // an emptied box (typed away or its clear button) shows every issue again at once; other text waits for Enter
   const editSearch = (text: string) => {
     setDraft(text);
@@ -112,6 +148,7 @@ function GithubBacklog({ projectId }: { readonly projectId: string }) {
         {listing.status === 'ready'
           ? (rows.length === 0 ? <EmptyState size="inline" description="No issues match." /> : <IssueRows rows={rows} selected={opened?.remoteId ?? null} onSelect={setOpened} />)
           : <IssueBody listing={listing} reload={reload} />}
+        <MoreIssues listing={listing} paging={paging} more={more} />
       </div>
       {opened !== null && <IssueDetailPane projectId={projectId} remoteId={opened.remoteId} title={opened.title} url={opened.url} onClose={() => setOpened(null)} onChanged={reload} />}
     </section>

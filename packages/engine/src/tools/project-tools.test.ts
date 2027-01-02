@@ -2,7 +2,7 @@
 // folder; only the host across the IPC hop is answered here.
 import { BlobStore, openProjectDatabase, writeSetup } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
@@ -162,6 +162,11 @@ test('the ops tools read and tidy real git, advise from the rollups and report R
   const git = await call(tools, 'git_status') as { branch: string; hasCommit: boolean; stashes: string[]; copies: { id: string }[] };
   expect([git.branch, git.hasCommit, git.stashes.length, git.copies.map((each) => each.id)]).toEqual(['main', true, 1, [copy.id]]);
   expect(await call(tools, 'git_status', { sliceId: S1 })).toMatchObject({ copy: { id: copy.id, branch: 'relay/one' }, status: [], commits: [expect.stringContaining('one')] });
+  // a long status is cut, and says so
+  for (let n = 0; n < 201; n += 1) writeFileSync(join(copy.path, `new-${n}.txt`), 'x');
+  const long = await call(tools, 'git_status', { sliceId: S1 }) as { status: string[]; statusTruncated: unknown };
+  expect([long.status.length, long.statusTruncated]).toEqual([200, { shown: 200, total: 201 }]);
+  for (let n = 0; n < 201; n += 1) rmSync(join(copy.path, `new-${n}.txt`));
   // a diff is the owner's own `git.diff`, asked as the window asks it
   const REL = 'rel-1';
   expect(await call(tools, 'git_status', { sliceId: S1, includeDiff: true, path: 'one.txt' })).toEqual({ asked: { target: 'slice', sliceId: S1, path: 'one.txt' } });

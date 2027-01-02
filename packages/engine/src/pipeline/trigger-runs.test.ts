@@ -17,12 +17,12 @@ test('a trigger run reads a parallel step as succeeded with every lane, in the s
   insert.run('l1', RUN, 'failed', 'timed out', '{"round":"r","lane":1}', 2);
   const statements: string[] = [];
   const counted = { ...plainConnection(conn.db), prepare: (text: string) => (statements.push(text), conn.db.prepare(text)) };
-  const [run] = await readTriggerRuns(counted as never, TRIGGER as never, 5, undefined, () => '');
+  const { runs: [run] } = await readTriggerRuns(counted as never, TRIGGER as never, 5, undefined, () => '');
   const [step] = run!.steps;
   expect(step?.status).toBe('succeeded');
   expect([step?.summary, step?.artifacts.map(({ path }) => path)]).toEqual(['Kept report "Findings": reports/a.md', ['reports/a.md']]);
   expect(step?.lanes?.map(({ lane, state, artifacts }) => [lane, state, artifacts.length])).toEqual([[0, 'succeeded', 1], [1, 'failed', 0]]);
-  expect(statements).toHaveLength(3);
+  expect(statements).toHaveLength(4);
 });
 
 test('a run card kept in blobs/ still gives the run its records and error', async () => {
@@ -35,6 +35,6 @@ test('a run card kept in blobs/ still gives the run its records and error', asyn
   conn.db.exec(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('lead', 'playbook:${RUN}', 1, 'notice', NULL, 1, 1);
     INSERT INTO item_blobs (item_id, hash, size_bytes) SELECT id, '${'a'.repeat(64)}', 5000 FROM items`);
   const card = { steps: [{ name: 'design', artifacts: [{ type: 'report', path: 'reports/a.md' }] }], error: 'out of time' };
-  const [run] = await readTriggerRuns(conn, TRIGGER as never, 5, undefined, () => JSON.stringify({ text: JSON.stringify(card) }));
+  const { runs: [run] } = await readTriggerRuns(conn, TRIGGER as never, 5, undefined, () => JSON.stringify({ text: JSON.stringify(card) }));
   expect([run?.error, run?.reportPath]).toEqual(['out of time', 'reports/a.md']);
 });

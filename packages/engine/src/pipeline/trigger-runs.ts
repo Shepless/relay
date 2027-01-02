@@ -26,7 +26,7 @@ interface TriggerRunStep {
   readonly lanes?: readonly (LaneDetail<SessionId> & { readonly artifacts: readonly Artifact[] })[];
 }
 
-export interface TriggerRunItem {
+interface TriggerRunItem {
   readonly runId: RunId;
   readonly state: TriggerRunStatus;
   readonly createdAt: number;
@@ -79,7 +79,8 @@ const ENDED = new Set<string>(['completed', 'failed', 'stopped']);
 
 const TRIGGER = 'SELECT last_read_at AS lastReadAt FROM workflow_triggers WHERE id = ?';
 const RUNS = `SELECT id AS runId, lead_session_id AS leadSessionId, state, pipeline_json AS pipelineJson, json_extract(pipeline_json, '$.cause') AS cause, created_at AS createdAt, ended_at AS endedAt
-  FROM runs WHERE trigger_id = ? ORDER BY created_at DESC LIMIT ?`;
+  FROM runs WHERE trigger_id = ?1 AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND id < ?3)) ORDER BY created_at DESC, id DESC LIMIT ?4`;
+const RUN_COUNT = 'SELECT count(*) AS total FROM runs WHERE trigger_id = ?';
 // Oldest attempt first, so the last row of a step is its latest attempt.
 const DISPATCHES = `SELECT sd.run_id AS runId, sd.step_name AS stepName, sd.step_type AS stepType, sd.outcome, sd.summary, sd.last_error AS lastError,
   sd.runner_kind AS runner, sd.model_id AS model, json_extract(sd.config_json, '$.round') AS round, json_extract(sd.config_json, '$.lane') AS lane,
@@ -171,13 +172,33 @@ function errorOf(state: TriggerRunStatus, own: readonly DispatchRow[], card: Pla
   return failedLast?.summary ?? failedLast?.lastError ?? null;
 }
 
-/** Trigger `triggerId`'s newest `limit` (1–20) runs, newest first; their report previews read only when `recordsDir` is given. */
-export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId, limit: number, recordsDir: string | undefined, readBlob: ReadBlob): Promise<TriggerRunItem[]> {
+interface TriggerRunPage {
+  readonly runs: TriggerRunItem[];
+  readonly total: number;
+  /** The cursor of the older runs; null once the oldest is read. */
+  readonly next: string | null;
+}
+
+/** A run's place in newest-first order: `<createdAt>:<runId>`. */
+function placeOf(cursor: string | undefined): readonly [number | null, string | null] {
+  if (cursor === undefined) return [null, null];
+  const at = cursor.indexOf(':');
+  const createdAt = Number(cursor.slice(0, at));
+  if (at < 1 || !Number.isFinite(createdAt)) throw new Error('That page of runs is no longer there');
+  return [createdAt, cursor.slice(at + 1)];
+}
+
+/** One page (1–20) of trigger `triggerId`'s runs, newest first; their report previews read only when `recordsDir` is given. */
+export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId, limit: number, recordsDir: string | undefined, readBlob: ReadBlob, cursor?: string): Promise<TriggerRunPage> {
   if (!Number.isInteger(limit) || limit < 1 || limit > TRIGGER_RUNS_MAX) throw new Error(`limit must be a whole number from 1 to ${TRIGGER_RUNS_MAX}`);
   const trigger = conn.prepare(TRIGGER).get(triggerId) as { lastReadAt: number | null } | undefined;
   if (!trigger) throw new Error(`No trigger ${triggerId}`);
-  const runs = conn.prepare(RUNS).all(triggerId, limit) as unknown as RunRow[];
-  if (runs.length === 0) return [];
+  const found = conn.prepare(RUNS).all(triggerId, ...placeOf(cursor), limit + 1) as unknown as RunRow[];
+  const { total } = conn.prepare(RUN_COUNT).get(triggerId) as { total: number };
+  const runs = found.slice(0, limit);
+  const last = runs.at(-1);
+  const next = found.length > limit && last ? `${last.createdAt}:${last.runId}` : null;
+  if (runs.length === 0) return { runs: [], total, next };
   const dispatches = conn.prepare(DISPATCHES).all(JSON.stringify(runs.map((run) => run.runId))) as unknown as DispatchRow[];
   const byRun = new Map<string, DispatchRow[]>();
   for (const each of dispatches) {
@@ -186,7 +207,7 @@ export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId,
     else byRun.set(each.runId, [each]);
   }
   const cards = cardsOf(conn, readBlob, runs);
-  return Promise.all(runs.map(async (run) => {
+  const items = await Promise.all(runs.map(async (run): Promise<TriggerRunItem> => {
     const own = byRun.get(run.runId) ?? [];
     const card = cards.get(playbookCardKey(run.runId));
     const steps = stepsOf(run, own, card);
@@ -199,4 +220,5 @@ export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId,
       ...await previewOf(recordsDir, reportPath),
     };
   }));
+  return { runs: items, total, next };
 }

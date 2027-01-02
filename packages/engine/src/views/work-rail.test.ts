@@ -156,7 +156,7 @@ test('runs starting together tie-break by slice id', () => {
   expect(ids(source.load().active)).toEqual([slice(1), slice(2)]);
 });
 
-test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most 50 queued and no finished slice read', async () => {
+test('at 100x history the rail loads in 5 indexed statements under 5 ms, at most 50 queued and no finished slice read', async () => {
   const rows: Row[] = Array.from({ length: 10_000 }, (_, i) => {
     const n = i + 1;
     if (n <= 3) return { n, state: 'active', updatedAt: n };
@@ -170,7 +170,7 @@ test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most
     r: 'only open runs (runs_open) and the finished arm walking runs_playbook_recent in order, stopping at its LIMIT (asserted in the playbook test)',
   };
   const statements: string[] = [];
-  const rail = await withinBudget(engine.conn.db, { maxQueries: 4, allowScans }, (db) => workRailSource({
+  const rail = await withinBudget(engine.conn.db, { maxQueries: 5, allowScans }, (db) => workRailSource({
     prepare: (sql) => {
       statements.push(sql);
       return db.prepare(sql);
@@ -180,7 +180,8 @@ test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most
   expect(plan.filter((detail) => /^SCAN s\b/.test(detail))).toEqual([]);
   expect(plan.filter((detail) => detail.includes('TEMP B-TREE'))).toEqual([]);
   expect(plan.filter((detail) => /^SCAN (ahead|pr|pipeline_runtime)\b/.test(detail))).toEqual([]);
-  expect([rail.active.length, rail.queued.length]).toEqual([3, 50]);
+  // 197 slices are queued: 50 are listed and the total says so.
+  expect([rail.active.length, rail.queued.length, rail.queuedTotal]).toEqual([3, 50, 197]);
 
   const source = workRailSource(engine.conn);
   let best = Infinity;

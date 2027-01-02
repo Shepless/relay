@@ -38,7 +38,7 @@ const PAGE_MATCHES = `SELECT i.id AS itemId, i.ordinal AS ordinal, i.turn_id AS 
   snippet(items_fts, 1, '', '', '…', 14) AS snippet FROM items_fts JOIN items AS i ON i.id = items_fts.rowid
   WHERE items_fts MATCH ?1 AND +items_fts.rowid IN (
     SELECT p.id FROM items AS p WHERE p.session_id = ?2 AND p.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?1)
-      AND p.id NOT IN (${QUEUED_ITEMS})
+      AND p.id NOT IN (${QUEUED_ITEMS}) AND p.ordinal < ?4
     ORDER BY p.ordinal DESC LIMIT ?3)
   ORDER BY i.ordinal DESC`;
 
@@ -60,7 +60,7 @@ interface ChatSearchMatch {
   readonly snippet: string;
 }
 
-/** The newest matches (up to the limit asked for), and how many there are in all. */
+/** The newest matches (up to the limit asked for, older than `before`), and how many there are in all. */
 interface ChatSearchResult {
   readonly matches: readonly ChatSearchMatch[];
   readonly total: number;
@@ -127,11 +127,11 @@ function buildFtsMatch(sessionId: string, rawQuery: string): string | null {
 const quoted = (text: string): string => `"${text.replaceAll('"', '""')}"`;
 
 /** Chat `sessionId`'s visible messages matching `rawQuery`: two indexed queries however long the chat, none for no words. */
-export function searchChatItems(conn: SqlConnection, sessionId: string, rawQuery: string, limit: number): ChatSearchResult {
+export function searchChatItems(conn: SqlConnection, sessionId: string, rawQuery: string, limit: number, before = Number.MAX_SAFE_INTEGER): ChatSearchResult {
   const match = buildFtsMatch(sessionId, rawQuery);
   if (match === null) return { matches: [], total: 0 };
   const { total } = conn.prepare(COUNT_MATCHES).get(match, sessionId) as { total: number };
   if (total === 0) return { matches: [], total };
-  const matches = conn.prepare(PAGE_MATCHES).all(match, sessionId, limit) as unknown as ChatSearchMatch[];
+  const matches = conn.prepare(PAGE_MATCHES).all(match, sessionId, limit, before) as unknown as ChatSearchMatch[];
   return { matches, total };
 }

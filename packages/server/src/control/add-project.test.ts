@@ -67,7 +67,7 @@ test('inspect reports branches, gitignored .env files and legacy .relay/ without
   }, ['api/.env.test']);
   commit(root, 'branch', 'dev');
   expect((await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection).toStrictEqual({
-    path: root, name: 'shop', branch: 'main', branches: ['dev', 'main'], envFiles: ['.env', 'apps/web/.env.local'],
+    path: root, name: 'shop', branch: 'main', branches: ['dev', 'main'], branchTotal: 2, envFiles: ['.env', 'apps/web/.env.local'], envFileTotal: 2,
     legacyRelay: { releaseFile: false, knowledgeCount: 1, files: ['knowledge/a.md'] },
   });
   await handlers['global.projects.add']({ op: 'folder', path: root });

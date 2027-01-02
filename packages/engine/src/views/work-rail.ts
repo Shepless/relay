@@ -121,6 +121,8 @@ const LOAD = `SELECT * FROM (SELECT 0 AS arm, ${COLUMNS}, ${LIVE_COLUMNS} ${FROM
     WHERE s.state = 'active' OR (s.hold_code IS NOT NULL AND s.state IN ('planned', 'queued')))
   UNION ALL SELECT * FROM (SELECT 1 AS arm, ${COLUMNS}, ${NO_LIVE} ${FROM}
     WHERE s.state = 'queued' AND s.hold_code IS NULL ORDER BY s.queued_seq, s.updated_at LIMIT ${QUEUED_SHOWN})`;
+/** The whole queue's size, read (from `slices_queued_order` alone) only when the listed part is full. */
+const QUEUED_TOTAL = "SELECT count(*) AS total FROM slices WHERE state = 'queued' AND hold_code IS NULL";
 /** Whether any changed slice could appear: one primary-key lookup per changed id. */
 const PROBE = `SELECT 1 FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?))
   AND (s.state IN ('active', 'queued') OR (s.state = 'planned' AND s.hold_code IS NOT NULL)) LIMIT 1`;
@@ -390,6 +392,9 @@ function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): 
 /** Open runs first, each group newest started first. */
 const byPlaybookOrder = (a: PlaybookRow, b: PlaybookRow): number => a.arm - b.arm || b.createdAt - a.createdAt || (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0);
 
+/** The slice lists of `value` as they stand, with the queue's size. */
+const keptSlices = ({ active, queued, queuedTotal }: WorkRail): Pick<WorkRail, 'active' | 'queued' | 'queuedTotal'> => ({ active, queued, queuedTotal: queuedTotal ?? queued.length });
+
 /** The playbooks and named run of `value` as they stand; `run` only when the view names one. */
 const keptPlaybooks = ({ playbooks, run }: WorkRail): Pick<WorkRail, 'playbooks' | 'run'> => ({ playbooks, ...(run === undefined ? {} : { run }) });
 
@@ -426,6 +431,8 @@ class WorkRailSource implements ViewSource<WorkRail> {
   ) {}
 
   private hasRanks = false;
+  /** Whether the queue is longer than what is listed, so a change to an unlisted slice can still move its total. */
+  private queueCut = false;
 
   load(): WorkRail {
     return this.withArchitecture({ ...this.readSlices(null), ...this.readPlaybooks({ playbooks: [] }), gates: this.readGates([]), abTests: this.readAbTests([]) });
@@ -449,9 +456,8 @@ class WorkRailSource implements ViewSource<WorkRail> {
     const gatesTouched = this.gatesTouched(changes);
     const abTestsTouched = this.abTestsTouched(changes);
     if (!slicesTouched && !playbooksTouched && !gatesTouched && !abTestsTouched) return current;
-    const lists = slicesTouched ? this.readSlices(current) : current;
     const next = {
-      active: lists.active, queued: lists.queued,
+      ...(slicesTouched ? this.readSlices(current) : keptSlices(current)),
       ...(playbooksTouched ? this.readPlaybooks(current) : keptPlaybooks(current)),
       gates: gatesTouched ? this.readGates(current.gates) : current.gates,
       abTests: abTestsTouched ? this.readAbTests(current.abTests ?? []) : current.abTests ?? [],
@@ -479,7 +485,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
   private slicesTouched(changes: Changes, owners: readonly string[]): boolean {
     const slices = [...(changes.get('slices') ?? [])].map(String);
     // A moved or deleted sibling can renumber a visible slice even when its old milestone is no longer known.
-    return (slices.length > 0 && this.hasRanks) || slices.some((id) => this.shownSlices.has(id))
+    return (slices.length > 0 && (this.hasRanks || this.queueCut)) || slices.some((id) => this.shownSlices.has(id))
       || [...(changes.get('milestones') ?? [])].some((id) => this.shownMilestones.has(String(id)))
       || owners.some((runId) => this.liveRuns.has(runId))
       || (slices.length > 0 && this.conn.prepare(PROBE).get(JSON.stringify(slices)) !== undefined);
@@ -513,7 +519,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
   }
 
   /** The slice lists as stored, reusing every slice and list of `old` that shows the same. */
-  private readSlices(old: Pick<WorkRail, 'active' | 'queued'> | null): Pick<WorkRail, 'active' | 'queued'> {
+  private readSlices(old: Pick<WorkRail, 'active' | 'queued'> | null): Pick<WorkRail, 'active' | 'queued' | 'queuedTotal'> {
     const rows = this.conn.prepare(LOAD).all() as unknown as RailRow[];
     const was = old ?? { active: [], queued: [] };
     const before = new Map([...was.active, ...was.queued].map((slice) => [slice.sliceId, slice]));
@@ -535,7 +541,14 @@ class WorkRailSource implements ViewSource<WorkRail> {
     return {
       active: keepList(was.active, active.sort(ORDERS[0])),
       queued: keepList(was.queued, queued.sort(ORDERS[1])),
+      queuedTotal: this.readQueuedTotal(queued.length),
     };
+  }
+
+  private readQueuedTotal(listed: number): number {
+    const total = listed < QUEUED_SHOWN ? listed : (this.conn.prepare(QUEUED_TOTAL).get() as { total: number }).total;
+    this.queueCut = total > listed;
+    return total;
   }
 
   /** The open A/B tests as stored, keeping `old` itself when they show the same. */

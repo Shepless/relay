@@ -120,12 +120,16 @@ function ReviewRow({ title, note, control }: { readonly title: ReactNode; readon
   );
 }
 
+/** Says a list was cut; nothing when it is whole. */
+const cutNote = (listed: number, total: number | undefined, what: string): string | undefined =>
+  total === undefined || total <= listed ? undefined : `Showing ${listed} of ${total} ${what}`;
+
 function Detected({ found, choices, disabled, onChange }: ChoiceProps) {
   const branch = choices.targetBranch;
   if (branch === null) return null;
   return (
     <Group label="Detected">
-      <ReviewRow title="Target branch" control={<Select size="sm" aria-label="Target branch" className="max-w-48 font-mono" disabled={disabled} value={branch} onValueChange={(targetBranch) => onChange({ targetBranch })} options={found.branches.map((name) => ({ value: name, label: name }))} />} />
+      <ReviewRow title="Target branch" note={cutNote(found.branches.length, found.branchTotal, 'branches')} control={<Select size="sm" aria-label="Target branch" className="max-w-48 font-mono" disabled={disabled} value={branch} onValueChange={(targetBranch) => onChange({ targetBranch })} options={found.branches.map((name) => ({ value: name, label: name }))} />} />
     </Group>
   );
 }
@@ -143,7 +147,7 @@ function Settings({ found, choices, disabled, onChange }: ChoiceProps) {
       {found.envFiles.length === 0 ? null : (
         <ReviewRow
           title="Copy gitignored .env files into slice worktrees"
-          note={`Found ${found.envFiles.join(', ')}`}
+          note={[`Found ${found.envFiles.join(', ')}`, cutNote(found.envFiles.length, found.envFileTotal, 'files, and only those are copied')].filter(Boolean).join('. ')}
           control={<Switch aria-label="Copy gitignored .env files into slice worktrees" disabled={disabled} checked={choices.copyEnvFiles} onCheckedChange={(copyEnvFiles) => onChange({ copyEnvFiles })} />}
         />
       )}

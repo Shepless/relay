@@ -48,6 +48,9 @@ const TASK = 'SELECT c.id, s.revision FROM slice_checklist AS c JOIN slices AS s
 const EVENTS_SELECT = `SELECT at, kind, CASE WHEN json_valid(data_json) THEN data_json END AS data FROM pipeline_events`;
 const EVENTS = `${EVENTS_SELECT} WHERE slice_id = ? ORDER BY id DESC LIMIT ?`;
 const EVENTS_BEFORE = `${EVENTS_SELECT} WHERE slice_id = ? AND at < ? ORDER BY id DESC LIMIT ?`;
+const EVENTS_AT = `${EVENTS_SELECT} WHERE slice_id = ? AND at = ? ORDER BY id DESC`;
+const OLDER_EVENT = 'SELECT 1 FROM pipeline_events WHERE slice_id = ? AND at < ? LIMIT 1';
+const SLICE_RUN_COUNT = 'SELECT count(*) AS total FROM runs WHERE slice_id = ?';
 
 type EventRow = { at: number; kind: string; data: string | null };
 /** What the pipeline records with an event (`writeMove`'s `data`), or a migrated v2 event's `text`. */
@@ -326,6 +329,19 @@ function latestTrack(
   };
 }
 
+/** The newest `limit` events, widened to hold every event of its oldest instant: the next page is `before` that time, so none is skipped. */
+function eventPage(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, before: number | undefined, limit: number): { events: EventRow[]; more: boolean } {
+  const rows = (before === undefined
+    ? conn.prepare(EVENTS).all(sliceId, limit + 1)
+    : conn.prepare(EVENTS_BEFORE).all(sliceId, before, limit + 1)) as EventRow[];
+  const events = rows.slice(0, limit);
+  const oldest = events.at(-1);
+  if (rows.length <= limit || oldest === undefined) return { events, more: false };
+  if (rows[limit]!.at !== oldest.at) return { events, more: true };
+  const instant = conn.prepare(EVENTS_AT).all(sliceId, oldest.at) as EventRow[];
+  return { events: [...events.filter((event) => event.at !== oldest.at), ...instant], more: conn.prepare(OLDER_EVENT).get(sliceId, oldest.at) !== undefined };
+}
+
 /** Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions, its ticked tasks and
  * a page of its events. A fixed number of statements, each through an index, each bounded. */
 function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, checkRunIds, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>, blobs: Blobs): SliceDetail | null {
@@ -334,9 +350,7 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, checkRunId
   const run = conn.prepare(LATEST_RUN).get(sliceId) as LatestRun | undefined;
   const latest = run?.id ?? null;
   const tasks = conn.prepare(TASKS_DONE).all(sliceId) as { position: number }[];
-  const events = (before === undefined
-    ? conn.prepare(EVENTS).all(sliceId, limit + 1)
-    : conn.prepare(EVENTS_BEFORE).all(sliceId, before, limit + 1)) as EventRow[];
+  const { events, more } = eventPage(conn, sliceId, before, limit);
   const checks = sliceChecks(conn, sliceId);
   const attachments = readEffectiveAttachments(conn, sliceId);
   const lanes = latest === null ? [] : (conn.prepare(LANES).all(latest) as { dispatchId: DispatchId; sessionId: SessionId | null }[]);
@@ -353,7 +367,7 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, checkRunId
     ...(lanes.length === 0 ? {} : { lanes }),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs, checkRunIds), revisions: sliceRevisions(conn, sliceId, checks),
     tasksDone: tasks.map((task) => task.position), ...(attachments.length === 0 ? {} : { attachments }),
-    events: events.slice(0, limit).map((event) => ({ at: event.at, kind: event.kind, detail: eventDetail(event) })), more: events.length > limit,
+    events: events.map((event) => ({ at: event.at, kind: event.kind, detail: eventDetail(event) })), more,
   };
 }
 
@@ -558,7 +572,8 @@ function listRuns(conn: Pick<SqlConnection, 'prepare'>, input: RpcInput<'pipelin
   const rows = (sliceId !== undefined ? conn.prepare(RUNS.slice).all(sliceId, ...page)
     : sessionId !== undefined ? conn.prepare(RUNS.session).all(sessionId, ...page)
     : conn.prepare(RUNS.all).all(...page)) as unknown as Run[];
-  return { runs: withSteps(conn, rows.slice(0, limit)), more: rows.length > limit };
+  const total = sliceId === undefined ? undefined : (conn.prepare(SLICE_RUN_COUNT).get(sliceId) as { total: number }).total;
+  return { runs: withSteps(conn, rows.slice(0, limit)), more: rows.length > limit, ...(total === undefined ? {} : { total }) };
 }
 
 type Releases = RpcOutput<'release.list'>;

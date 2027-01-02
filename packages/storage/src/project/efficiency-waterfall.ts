@@ -1,4 +1,4 @@
-import { annotateParallelDispatches, type CostSource, type LifecycleState, type ParallelDispatchMeta, type SessionId, type SliceHold } from '@relay-v3/contract';
+import { annotateParallelDispatches, MAX_PROJECT_CHECKS, type CostSource, type LifecycleState, type ParallelDispatchMeta, type SessionId, type SliceHold } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 import { clampLimit, costSourceOf, deliveryMs, ESTIMATED_USD, holdColumns, holdOf, REPORTED_USD } from './efficiency-releases';
 import { asBuiltMergeCheck } from './efficiency';
@@ -6,7 +6,7 @@ import { asBuiltMergeCheck } from './efficiency';
 const MAX_STEPS = 100;
 const MAX_RUNS = 20;
 const MAX_EVENTS = 200;
-const MAX_CHECKS_PER_STEP = 20;
+const MAX_CHECKS_PER_STEP = MAX_PROJECT_CHECKS;
 const MAX_SUMMARY_CHARS = 500;
 
 /** Events that put a slice on hold; the time until the next event is hold wait. Queue wait is every other time it sat queued. */
@@ -54,7 +54,7 @@ const SELECT_RUNS = `SELECT id AS runId, state, created_at AS createdAt, ended_a
   FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT ${MAX_RUNS + 1}`;
 
 /**
- * The run's first steps in order, each with up to 20 of its check runs, and the run-wide totals on every row. `st`
+ * The run's first steps in order, each with up to `MAX_PROJECT_CHECKS` of its check runs, and the run-wide totals on every row. `st`
  * is cut at the limit after the window sums are taken, so the totals still cover every step. A check run's phase is
  * `baseline` when a baseline records it (the check as it stood on the base commit, found through `baselines_check_run`),
  * else follows its step: a merge step re-runs the checks after the rebase, any other step runs them first.

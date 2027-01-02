@@ -326,7 +326,8 @@ export const CHAT_PROCEDURES = {
       object({ op: literal('atBase'), sessionId, path: name }),
       object({ op: literal('search'), query: string() }),
     ),
-    object({ files: array(object({ path: name, content: nullable(string()) })) }),
+    /** `truncated`: a `search` stopped at its limit, so there may be more matches than these. */
+    object({ files: array(object({ path: name, content: nullable(string()) })), truncated: optional(boolean()) }),
   ),
   /**
    * What the owner typed and sent, newest first (`before` a message's position): for a message box to go back through.
@@ -442,9 +443,9 @@ export const CHAT_PROCEDURES = {
     object({ sessionId, instructions: optional(string()) }),
     object({ mode: optional(oneOf(['native', 'handoff'])), turnId: count }),
   ),
-  /** Searches the message text of one chat, newest first. */
+  /** Searches the message text of one chat, newest first. `before` (the oldest match's `ordinal`) reads the next page; `total` counts every match. */
   'chat.search': procedure(
-    object({ sessionId, query: string(), limit: optional(limit) }),
+    object({ sessionId, query: string(), limit: optional(limit), before: optional(count) }),
     object({ matches: array(searchMatch), total: count }),
   ),
   /** Runs the latest owner turn again as a new turn; the old reply stays, marked retried. */

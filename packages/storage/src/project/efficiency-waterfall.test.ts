@@ -41,3 +41,20 @@ test('slice waterfall: parallel lanes share a round and keep their own ruling an
     [3, 2, undefined, undefined, 'approve', 'Fixed.'],
   ]);
 });
+
+test('slice waterfall: a step shows all 32 checks a project may configure', () => {
+  const db = migratedProjectDb();
+  db.exec(`
+    INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'First', 1, 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('w', 'm1', 'Waterfall', 1, 'active', 1, 1);
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r1', 'w', 'Go', '[]', 'active', 10, 10);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, state, created_at, updated_at)
+      VALUES ('build', 'r1', 'build', 'agent', 1, 'feature', 'delivery', 'done', 10, 10);
+    WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 32)
+    INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, duration_ms, created_at)
+      SELECT 'w', 'build', 'check ' || n, 'passed', 1, n FROM k;
+  `);
+  const shown = readSliceWaterfall(plainConnection(db), 'w');
+  expect(shown?.steps[0]?.checkRuns).toHaveLength(32);
+  expect(shown?.truncated).toBe(false);
+});

@@ -459,10 +459,12 @@ class PlanSource implements ViewSource<Plan> {
 }
 
 type QuickTask = Extract<ViewPatch['view'], { name: 'quickTasks' }>['value']['tasks'][number];
-type QuickTasks = { readonly tasks: readonly QuickTask[] };
+type QuickTasks = { readonly tasks: readonly QuickTask[]; readonly finishedTotal?: number };
 type QuickTaskRow = Omit<QuickTask, 'hold' | 'holdDetail' | 'ticket' | 'relatedPrNumber'> & ProjectedHoldColumns & { readonly relatedPrNumber: number | null; readonly ticketJson: string | null };
 
 const QUICK_FINISHED_SHOWN = 50;
+/** Finished pairing workspaces the `worktrees` view lists beside the ones being worked in. */
+export const FINISHED_WORKSPACES_LISTED = 20;
 const INTENT_SHOWN = 200;
 const QUICK_COLUMNS = `s.id AS sliceId, s.title, substr(s.spec_markdown, 1, ${INTENT_SHOWN}) AS intent, s.state, ${LIST_HOLD_COLUMNS},
     s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.queued_seq AS queuedSeq,
@@ -476,6 +478,16 @@ const QUICK_TASKS = `SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s IND
     WHERE s.state IN ('planned', 'queued', 'active') AND +s.milestone_id IS NULL AND s.archived_at IS NULL)
   UNION ALL SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s INDEXED BY slices_active_quick ${RUNTIME_JOIN}
     WHERE s.archived_at IS NULL AND s.milestone_id IS NULL AND s.state IN ('completed', 'released') ORDER BY s.updated_at DESC, s.id DESC LIMIT ${QUICK_FINISHED_SHOWN})`;
+/**
+ * The finished tasks the listed pairing workspaces handed off, however old, so a merged Prototype still reads as merged
+ * once newer tasks have finished: primary-key lookups for at most the listed workspaces.
+ */
+const HANDED_OFF_TASKS = `SELECT ${QUICK_COLUMNS} FROM slices AS s ${RUNTIME_JOIN}
+  WHERE s.id IN (SELECT slice_id FROM worktree_sessions WHERE handed_off_at IS NOT NULL OR discarded_at IS NOT NULL
+      ORDER BY created_at DESC, session_id LIMIT ${FINISHED_WORKSPACES_LISTED})
+    AND +s.milestone_id IS NULL AND s.archived_at IS NULL AND +s.state IN ('completed', 'released')`;
+const FINISHED_TOTAL = `SELECT count(*) AS total FROM slices INDEXED BY slices_active_quick
+  WHERE archived_at IS NULL AND milestone_id IS NULL AND state IN ('completed', 'released')`;
 /** Whether any changed slice is a standalone task: primary-key lookups (`+` keeps off the standalone index). */
 const QUICK_PROBE = 'SELECT 1 FROM slices WHERE id IN (SELECT value FROM json_each(?)) AND +milestone_id IS NULL LIMIT 1';
 
@@ -492,10 +504,15 @@ function quickTask(row: QuickTaskRow): QuickTask {
 
 /** Standalone quick tasks, most recently updated first; re-read only when a shown or standalone slice changed. */
 export function quickTasksSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<QuickTasks> {
-  const load = (): QuickTasks => ({
-    tasks: (conn.prepare(QUICK_TASKS).all() as unknown as QuickTaskRow[]).map(quickTask)
-      .sort((a, b) => b.updatedAt - a.updatedAt || (a.sliceId < b.sliceId ? 1 : -1)),
-  });
+  const load = (): QuickTasks => {
+    const listed = conn.prepare(QUICK_TASKS).all() as unknown as QuickTaskRow[];
+    const seen = new Set(listed.map((row) => row.sliceId));
+    const handedOff = (conn.prepare(HANDED_OFF_TASKS).all() as unknown as QuickTaskRow[]).filter((row) => !seen.has(row.sliceId));
+    const tasks = [...listed, ...handedOff].map(quickTask).sort((a, b) => b.updatedAt - a.updatedAt || (a.sliceId < b.sliceId ? 1 : -1));
+    const finished = tasks.filter((task) => task.state === 'completed' || task.state === 'released').length;
+    const total = finished < QUICK_FINISHED_SHOWN ? finished : (conn.prepare(FINISHED_TOTAL).get() as { total: number }).total;
+    return { tasks, ...(total > finished ? { finishedTotal: total } : {}) };
+  };
   return {
     tables: new Set(['slices', 'work_links', 'external_links']),
     load,

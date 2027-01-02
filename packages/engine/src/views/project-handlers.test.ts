@@ -149,6 +149,12 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   });
   const detail = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 });
   expect(detail.evidence.find((item) => item.id === 4)?.text.length).toBeLessThanOrEqual(2_000 + 'game: npm test: exited 1, 2 passed, 1 failed\n'.length);
+  // Events of one instant are never split between pages, so `before` the oldest one shown skips none.
+  engine.conn.db.exec(`INSERT INTO pipeline_events (slice_id, kind, at) VALUES ('${SLICE}', 'move', 900), ('${SLICE}', 'move', 900), ('${SLICE}', 'move', 900)`);
+  const newest = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 });
+  expect([newest.events.length, newest.more]).toEqual([3, true]);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE, before: 900, limit: 1 })).events.map((event) => event.at)).toEqual([6]);
+  expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE, limit: 1 })).toMatchObject({ total: 1, more: false });
   engine.conn.db.exec(`UPDATE slices SET landed_to = 'feedface' WHERE id = '${SLICE}'`);
   expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 })).revisions.map((revision) => revision.commit)).toEqual(['feedface']);
   const run = {
@@ -160,9 +166,9 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
       { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2, round: 2, verdict: 'approve', ...UNUSED },
     ],
   };
-  expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE })).toEqual({ runs: [run], more: false });
+  expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE })).toEqual({ runs: [run], more: false, total: 1 });
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', limit: 1 })).toEqual({ runs: [run], more: false });
-  expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE, before: 1 })).toEqual({ runs: [], more: false });
+  expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE, before: 1 })).toEqual({ runs: [], more: false, total: 1 });
   expect(await rpc(engine, 'pipeline.runs', { scope: 'one', runId: RUN as never })).toEqual({ runs: [run], more: false });
   engine.conn.db.exec("UPDATE runs SET state = 'failed', ended_at = 30");
   expect(await rpc(engine, 'pipeline.runs', { scope: 'one', runId: RUN as never })).toEqual({ runs: [{ ...run, status: 'failed', endedAt: 30 }], more: false });

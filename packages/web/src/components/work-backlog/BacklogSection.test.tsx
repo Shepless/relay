@@ -134,3 +134,16 @@ test('an issue already started shows its linked work, its live status and the wa
   await act(async () => started().querySelector('button')!.click());
   expect(window.location.hash).toBe(`#/p/p1/work?slice=${SLICE}`);
 });
+
+test('the GitHub backlog follows its cursor, saying how many of the total are shown', async () => {
+  const wire = renderOnWire(<BacklogSection projectId="p1" />);
+  await wire.answer('external.items', SETTINGS);
+  await wire.answer('external.items', { op: 'list', rows: [row(1)], next: 'c1', total: 2 });
+  expect(document.body.textContent).toContain('1 of 2 open');
+  await press('Load more');
+  expect(wire.calls('external.items').at(-1)).toEqual({ op: 'list', filter: 'open', cursor: 'c1' });
+  await wire.answer('external.items', { op: 'list', rows: [row(2)], next: null, total: 2 });
+  expect(document.querySelectorAll('[data-item]')).toHaveLength(2);
+  expect(document.body.textContent).toContain('2 open');
+  expect(document.body.textContent).not.toContain('Load more');
+});

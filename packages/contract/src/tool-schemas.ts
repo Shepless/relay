@@ -660,7 +660,8 @@ const ACTION_SETS = {
       cron: text('A 5-field UTC cron expression (minute hour day-of-month month day-of-week) that fires the trigger; give this or eventKind, never both.'),
       enabled: bool('Whether the trigger fires (default true for a new one).'),
       cooldownMs: int('The least time between two firings, in milliseconds (default 0: none).', 0),
-      limit: int(`How many of the trigger's newest runs to read, 1 to ${TRIGGER_RUNS_MAX} (default 10).`, 1, TRIGGER_RUNS_MAX),
+      limit: int(`How many of the trigger's runs to read, 1 to ${TRIGGER_RUNS_MAX} (default 10).`, 1, TRIGGER_RUNS_MAX),
+      cursor: str('The "next" a previous "trigger_runs" answered, to read older runs.'),
     },
     actions: {
       save: { does: 'Add a workflow, or change one, given whole.', needs: ['workflow'], takes: ['projectScoped'] },
@@ -693,8 +694,8 @@ const ACTION_SETS = {
       toggle_trigger: { does: 'Turn a trigger on or off.', needs: ['triggerId', 'enabled'] },
       test_trigger: { does: 'Fire a trigger once now, as a test: its playbook runs on its objective, and its cooldown is left alone.', needs: ['triggerId'] },
       trigger_runs: {
-        does: 'Read a trigger\'s newest runs, newest first: each one\'s steps, records kept, cost, error and the head of its last report.',
-        needs: ['triggerId'], takes: ['limit'],
+        does: 'Read a trigger\'s runs, newest first: each one\'s steps, records kept, cost, error and the head of its last report, with how many there are in all. Pass "next" back as "cursor" for older ones.',
+        needs: ['triggerId'], takes: ['limit', 'cursor'],
       },
       mark_trigger_read: { does: 'Mark a trigger\'s output read as of now, clearing its unread mark until a run of it ends after this.', needs: ['triggerId'] },
     },

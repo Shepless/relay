@@ -142,10 +142,17 @@ function useRead<T>(read: () => Promise<T>) {
   } };
 }
 
+interface RunsRead {
+  readonly runs: readonly Run[] | null;
+  readonly more: boolean;
+  readonly total: number;
+  readonly error: RenderedSurface | null;
+}
+
 /** The slice's runs follow lifecycle moves and worker sessions, which can appear after their dispatch starts. */
-function useRuns(projectId: string, shown: Shown | null): { readonly runs: readonly Run[] | null; readonly error: RenderedSurface | null } {
+function useRuns(projectId: string, shown: Shown | null): RunsRead {
   const socket = useTransport();
-  const [state, setState] = useState<{ runs: readonly Run[] | null; error: RenderedSurface | null }>({ runs: null, error: null });
+  const [state, setState] = useState<RunsRead>({ runs: null, more: false, total: 0, error: null });
   const sliceId = shown?.detail.sliceId;
   const moved = movedKey(shown);
   // Dual-review lanes share a step name, so `steps` shows one of them: the live lanes carry every running dispatch's session.
@@ -154,10 +161,70 @@ function useRuns(projectId: string, shown: Shown | null): { readonly runs: reado
     if (sliceId === undefined || moved === null) return undefined;
     let live = true;
     socket.call('pipeline.runs', { scope: 'list', sliceId }, projectId)
-      .then((page) => live && setState({ runs: page.runs, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: describeSurface(error) })));
+      .then((page) => live && setState({ runs: page.runs, more: page.more, total: page.total ?? page.runs.length, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: describeSurface(error) })));
     return () => void (live = false);
   }, [socket, projectId, sliceId, moved, identities]);
   return state;
+}
+
+type SliceEvent = Detail['events'][number];
+
+/** The runs and events read so far, older pages included. */
+interface History {
+  readonly runs: readonly Run[];
+  readonly moreRuns: boolean;
+  readonly events: readonly SliceEvent[];
+  readonly moreEvents: boolean;
+}
+
+/** `newer` over `older`: a run it names replaces the older copy. Newest first. */
+const mergeRuns = (older: readonly Run[], newer: readonly Run[]): readonly Run[] => {
+  const fresh = new Set(newer.map((run) => run.runId));
+  return [...newer, ...older.filter((run) => !fresh.has(run.runId))].sort((a, b) => b.startedAt - a.startedAt);
+};
+
+/** A page never splits the events of one instant, so each instant is taken whole from the newer read that has it. */
+const mergeEvents = (older: readonly SliceEvent[], newer: readonly SliceEvent[]): readonly SliceEvent[] => {
+  const fresh = new Set(newer.map((event) => event.at));
+  return [...newer, ...older.filter((event) => !fresh.has(event.at))].sort((a, b) => b.at - a.at);
+};
+
+/** The slice's runs and events, with `loadOlder` reading the next older page of whichever has more. */
+function useHistory(projectId: string, detail: Detail | null, latest: RunsRead) {
+  const socket = useTransport();
+  const [kept, setKept] = useState<History | null>(null);
+  const [paging, setPaging] = useState<{ readonly busy: boolean; readonly error: RenderedSurface | null }>({ busy: false, error: null });
+  const live: History = { runs: latest.runs ?? [], moreRuns: latest.more, events: detail?.events ?? [], moreEvents: detail?.more ?? false };
+  const history: History = kept === null ? live
+    : { ...kept, runs: mergeRuns(kept.runs, live.runs), events: mergeEvents(kept.events, live.events) };
+  // Kept as they arrive, so what new activity pushes out of the live window stays on screen.
+  useEffect(() => {
+    setKept((was) => was && { ...was, runs: mergeRuns(was.runs, latest.runs ?? []), events: mergeEvents(was.events, detail?.events ?? []) });
+  }, [latest.runs, detail?.events]);
+  const loadOlder = () => {
+    if (detail === null || paging.busy) return;
+    const { sliceId } = detail;
+    setPaging({ busy: true, error: null });
+    const oldestRun = history.runs.at(-1);
+    const oldestEvent = history.events.at(-1);
+    Promise.all([
+      history.moreRuns && oldestRun ? socket.call('pipeline.runs', { scope: 'list', sliceId, before: oldestRun.startedAt }, projectId) : null,
+      history.moreEvents && oldestEvent ? socket.call('pipeline.slice', { sliceId, before: oldestEvent.at }, projectId) : null,
+    ]).then(([runs, slice]) => {
+      setKept({
+        runs: runs === null ? history.runs : mergeRuns(runs.runs, history.runs),
+        moreRuns: runs === null ? history.moreRuns : runs.more,
+        events: slice === null ? history.events : mergeEvents(slice.events, history.events),
+        moreEvents: slice === null ? history.moreEvents : slice.more,
+      });
+      setPaging({ busy: false, error: null });
+    }, (failure: unknown) => setPaging({ busy: false, error: describeSurface(failure) }));
+  };
+  return {
+    runs: latest.runs === null ? null : history.runs,
+    events: history.events,
+    older: { more: history.moreRuns || history.moreEvents, total: latest.total, busy: paging.busy, error: paging.error, load: loadOlder },
+  };
 }
 
 /** The slice and its status, once the view has it. */
@@ -194,6 +261,7 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const item = useRead(() => socket.call('roadmap.item', { target: 'slice', sliceId }, projectId));
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
+  const history = useHistory(projectId, detail, runs);
   const changes = useSliceDiff(projectId, sliceId, movedKey(shown));
   const { code, place, ...planned } = usePlanSlice(projectId, sliceId, suppliedPlace);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
@@ -218,7 +286,7 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
     <TabViewport order={SLICE_TAB_ORDER} value={tab} className={SLICE_BODY_CLASS}>
       {tab === 'overview' && <PullSection projectId={projectId} link={pr} parent={planned.parent} />}
       {shown !== null ? (
-        <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} notice={notice} branch={pr?.deliveryBranch} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
+        <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} notice={notice} branch={pr?.deliveryBranch} phone={phone} note={note} plan={planOf(item)} runs={history.runs} events={history.events} older={history.older} deps={deps}
           place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
       ) : entry.status !== 'error' && <div aria-busy="true" aria-label="Loading slice"><Skeleton className="shimmer h-24" /></div>}
     </TabViewport>
@@ -324,6 +392,8 @@ interface SliceContentProps {
   readonly note: ReactNode;
   readonly plan: string | undefined;
   readonly runs: readonly Run[] | null;
+  readonly events: readonly SliceEvent[];
+  readonly older: ReturnType<typeof useHistory>['older'];
   readonly deps: readonly SliceDep[] | undefined;
   readonly place: string | undefined;
   readonly actions: Actions;
@@ -332,7 +402,7 @@ interface SliceContentProps {
 }
 
 /** The selected tab and any desktop put-back form. */
-function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch, phone, note, plan, runs, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
+function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch, phone, note, plan, runs, events, older, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
   return (
     <>
       {note !== null && !phone && (
@@ -344,7 +414,7 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch,
         <SliceChangesTab projectId={projectId} sliceId={sliceId} changes={changes} review={reviewOf(shown.status)} busy={actions.busy} looks={lookItemsOf(shown.detail.evidence)} attachments={shown.detail.attachments}
           onReview={(approve, note) => actions.resolve(resolveReview(shown.status, approve, note))} />
       )}
-      <SliceTabPanel projectId={projectId} tab={tab} notice={notice && <div hidden={phone && note !== null}>{notice}</div>} branch={changes.diff?.worktree?.branch ?? branch} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
+      <SliceTabPanel projectId={projectId} tab={tab} notice={notice && <div hidden={phone && note !== null}>{notice}</div>} branch={changes.diff?.worktree?.branch ?? branch} {...shown} plan={plan} runs={runs} history={{ events, ...older }} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
         diff={changes.diff} place={place} milestoneLabel={place === undefined ? undefined : crumbsOf(place)[0]} />
     </>
   );

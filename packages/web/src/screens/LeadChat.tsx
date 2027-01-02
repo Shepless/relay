@@ -242,9 +242,9 @@ function useChatSearch(
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
   const run = useCallback(
-    (query: string) => {
+    (query: string, before?: number) => {
       if (opened === null) return Promise.reject(ownProblem('This chat has not started yet'));
-      return socket.call('chat.search', { sessionId: opened, query }, projectId);
+      return socket.call('chat.search', { sessionId: opened, query, ...(before === undefined ? {} : { before }) }, projectId);
     },
     [socket, projectId, opened],
   );

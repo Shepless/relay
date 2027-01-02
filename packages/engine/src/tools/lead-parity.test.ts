@@ -808,7 +808,7 @@ const PLAN: readonly Plan[] = [
         { slug: 'research', objective: 'Why did it fail?', name: 'Triage', eventKind: 'baseline_failed', triggerId: TRIGGER, enabled: true, cooldownMs: 60_000 },
         { slug: 'research', objective: 'Weekly review', name: 'Weekly', cron: '0 6 * * 1', triggerId: TRIGGER, enabled: false, cooldownMs: 0 }),
       ...acts('toggle_trigger', { triggerId: TRIGGER, enabled: true }), ...acts('test_trigger', { triggerId: TRIGGER }),
-      ...acts('trigger_runs', { triggerId: TRIGGER, limit: 5 }), ...acts('mark_trigger_read', { triggerId: TRIGGER }), ...acts('remove_trigger', { triggerId: TRIGGER }),
+      ...acts('trigger_runs', { triggerId: TRIGGER, limit: 5, cursor: '1:run' }), ...acts('mark_trigger_read', { triggerId: TRIGGER }), ...acts('remove_trigger', { triggerId: TRIGGER }),
     ],
   },
   {

@@ -2,7 +2,7 @@
 // `GET /api/file/<projectId>@uploads/<name>`: a file the owner attached in the project's chat, served the same way;
 // `<projectId>@records/<path>` likewise serves the reports and designs agents keep in the project's records folder.
 // `HEAD` answers the same headers (type, length, ranges, download name) without reading the file or the folder.
-// Never a full-tree crawl: version control, dependencies and build caches are skipped, and a search stops at its cap.
+// Never a full-tree crawl: version control, dependencies and build caches are skipped, and a search stops at its cap and says so.
 import { createReadStream } from 'node:fs';
 import { lstat, opendir, realpath, stat } from 'node:fs/promises';
 import { basename, extname, join, relative, sep } from 'node:path';
@@ -31,7 +31,7 @@ export function fileRoute(rootOf: ProjectRoot, folders: ProjectFolders) {
     if (found.isDirectory()) {
       if (req.method === 'HEAD') return void res.writeHead(200, { 'content-type': 'application/json' }).end();
       const q = query.get('q');
-      return json(res, 200, q ? { matches: await search(realRoot, path, q.toLowerCase()) } : { entries: await list(path) });
+      return json(res, 200, q ? await search(realRoot, path, q.toLowerCase()) : { entries: await list(path) });
     }
     if (!found.isFile()) throw new HttpError(404, 'Not a file');
     const validators = {
@@ -105,21 +105,24 @@ async function list(path: string): Promise<Entry[]> {
   return entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
 }
 
-/** Paths (from the project's real root) under `from` whose name contains `q`, breadth first, without following links or entering skipped folders. */
-async function search(realRoot: string, from: string, q: string): Promise<string[]> {
+/**
+ * Paths (from the project's real root) under `from` whose name contains `q`, breadth first, without following links or
+ * entering skipped folders. `truncated` says a cap stopped the search, so an empty or short answer is not "no match".
+ */
+async function search(realRoot: string, from: string, q: string): Promise<{ matches: string[]; truncated: boolean }> {
   const matches: string[] = [];
   const queue = [from];
   let visits = 0;
   for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
     for await (const entry of await opendir(folder)) {
-      if (++visits > SEARCH_VISITS || matches.length >= SEARCH_RESULTS) return matches;
+      if (++visits > SEARCH_VISITS || matches.length >= SEARCH_RESULTS) return { matches, truncated: true };
       if (SKIPPED.has(entry.name)) continue;
       const path = join(folder, entry.name);
       if (entry.name.toLowerCase().includes(q)) matches.push(relative(realRoot, path));
       if (entry.isDirectory()) queue.push(path);
     }
   }
-  return matches;
+  return { matches, truncated: false };
 }
 
 const TEXT = 'text/plain; charset=utf-8';

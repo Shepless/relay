@@ -37,7 +37,7 @@ export interface Triggers {
   toggle(triggerId: TriggerId, enabled: boolean): void;
   test(triggerId: TriggerId): { runId: RunId };
   markRead(triggerId: TriggerId): void;
-  runs(triggerId: TriggerId, limit?: number): Promise<RpcOutput<'triggers.runs'>['runs']>;
+  runs(triggerId: TriggerId, limit?: number, cursor?: string): Promise<RpcOutput<'triggers.runs'>>;
   scheduleSummary(): { nextScheduleAt: number | null; hasPreviewTrigger: boolean };
   close(): void;
 }
@@ -122,7 +122,7 @@ export function triggerHandlers(triggers: Triggers, scheduled: Scheduled, remind
     'triggers.remove': ({ triggerId }) => settled(() => (triggers.remove(triggerId), { ok: true as const })),
     'triggers.toggle': ({ triggerId, enabled }) => settled(() => (triggers.toggle(triggerId, enabled), { ok: true as const })),
     'triggers.test': ({ triggerId }) => settled(() => triggers.test(triggerId)),
-    'triggers.runs': async ({ triggerId, limit }) => ({ runs: await triggers.runs(triggerId, limit) }),
+    'triggers.runs': ({ triggerId, limit, cursor }) => triggers.runs(triggerId, limit, cursor),
     'triggers.markRead': ({ triggerId }) => settled(() => (triggers.markRead(triggerId), { ok: true as const })),
   };
 }

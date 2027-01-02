@@ -28,8 +28,9 @@ export function useQuickTasks(projectId: string) {
   const ref = { name: 'quickTasks', projectId } as const;
   const entry = useView(ref);
   const retry = useRetryView(ref);
-  const tasks = useLastReady(entry)?.tasks ?? null;
-  return { tasks, error: entry.status === 'error' ? describeSurface(entry.failure) : null, retry };
+  const value = useLastReady(entry);
+  const tasks = value?.tasks ?? null;
+  return { tasks, finishedTotal: value?.finishedTotal, error: entry.status === 'error' ? describeSurface(entry.failure) : null, retry };
 }
 
 interface PromoteProps {
@@ -108,21 +109,23 @@ interface SectionProps {
 
 /** Unfinished tasks, then the finished ones, each most recently updated first. */
 export function QuickTaskSection({ projectId, opened, onOpen }: SectionProps) {
-  const { tasks, error, retry } = useQuickTasks(projectId);
+  const { tasks, finishedTotal, error, retry } = useQuickTasks(projectId);
   if (error !== null) return <OwnerSurface variant="inline" surface={error} onRetry={retry} />;
   if (tasks === null) {
     return <div role="status" aria-label="Loading quick tasks" aria-busy="true" className="flex flex-col gap-3 px-4 py-2 md:px-0"><Skeleton className="shimmer h-5 w-2/3" /><Skeleton className="shimmer h-5 w-1/2" /></div>;
   }
   if (tasks.length === 0) return <EmptyState size="panel" icon="wrench" title="No quick tasks" description="Describe one small change above and it starts building right away." />;
   const done = (task: QuickTask) => isDone(sliceStatusOf(task));
-  const groups = [{ label: 'In progress', rows: tasks.filter((task) => !done(task)) }, { label: 'Finished', rows: tasks.filter(done) }];
+  const finished = tasks.filter(done);
+  const groups = [{ label: 'In progress', rows: tasks.filter((task) => !done(task)) }, { label: 'Finished', rows: finished, total: finishedTotal }];
   return (
     <>
       {groups.filter((group) => group.rows.length > 0).map((group) => (
-        <FlatGroup key={group.label} label={group.label} count={group.rows.length}>
+        <FlatGroup key={group.label} label={group.label} count={group.total ?? group.rows.length}>
           <FlatList aria-label={`${group.label} quick tasks`}>
             {group.rows.map((task) => <QuickTaskRow key={task.sliceId} projectId={projectId} task={task} selected={opened === task.sliceId} onOpen={onOpen} />)}
           </FlatList>
+          {group.total !== undefined && <p className="caption px-4 py-2 text-muted-foreground tabular-nums md:px-0">Showing the newest {group.rows.length} of {group.total} finished tasks</p>}
         </FlatGroup>
       ))}
     </>

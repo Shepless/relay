@@ -39,4 +39,8 @@ test('chat.files checks many paths in one call (each once), reads and searches t
 
   const found = await rpc(engine, 'chat.files', { op: 'search', query: 'APP' });
   expect(found.files.map((file) => file.path).sort()).toEqual(['src/app', 'src/app/app.ts']);
+  expect(found.truncated).toBeUndefined();
+  for (let n = 0; n < 201; n += 1) writeFileSync(join(repo, `hit-${n}`), '');
+  const many = await rpc(engine, 'chat.files', { op: 'search', query: 'hit' });
+  expect([many.files.length, many.truncated]).toEqual([200, true]);
 });

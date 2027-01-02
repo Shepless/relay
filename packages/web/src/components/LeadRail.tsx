@@ -157,21 +157,20 @@ function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, o
 /** The rail's facts: what runs and what is queued. */
 function useRailFacts(projectId: string, agents: readonly RunningAgent[]) {
   const work = useRailWork(projectId);
-  const { running, queued, playbooks, abTests, architecture, otherAgents } = useLiveWork(work, agents);
+  const { running, queued, queuedTotal, playbooks, abTests, architecture, otherAgents } = useLiveWork(work, agents);
   const activeCount = running.length + playbooks.length + abTests.length + Number(architecture !== null) + otherAgents.length;
-  return { loading: work === null, running, queued, playbooks, abTests, architecture, otherAgents, activeCount, liveCount: activeCount + queued.length };
+  return { loading: work === null, running, queued, queuedTotal, playbooks, abTests, architecture, otherAgents, activeCount, liveCount: activeCount + queuedTotal };
 }
 
-const NONE: readonly never[] = [];
+/** What the rail shows until the `workRail` view arrives. */
+const NO_WORK: RailWork = { owner: [], queued: [], queuedTotal: 0, running: [], playbooks: [], architecture: null, abTests: [], shownSessions: new Set() };
 
 /** The live work, with the running agents that are not already a card (a playbook step, the Architecture review, an A/B trial). */
 function useLiveWork(work: RailWork | null, agents: readonly RunningAgent[]) {
   // The chats view keeps each worker until its run closes, even after its own dispatch ends: only the running ones are live.
-  const otherAgents = useMemo(() => agents.filter((agent) => agent.state === 'running' && !work?.shownSessions.has(agent.sessionId)), [agents, work]);
-  return {
-    running: work?.running ?? NONE, queued: work?.queued ?? NONE, playbooks: work?.playbooks ?? NONE,
-    abTests: work?.abTests ?? NONE, architecture: work?.architecture ?? null, otherAgents,
-  };
+  const { running, queued, queuedTotal, playbooks, abTests, architecture, shownSessions } = work ?? NO_WORK;
+  const otherAgents = useMemo(() => agents.filter((agent) => agent.state === 'running' && !shownSessions.has(agent.sessionId)), [agents, shownSessions]);
+  return { running, queued, queuedTotal, playbooks, abTests, architecture, otherAgents };
 }
 
 type RailFacts = ReturnType<typeof useRailFacts>;
@@ -283,7 +282,7 @@ function Agents({ projectId, facts, onOpenAgent, onOpenSlice, onOpenPlaybook }: 
       <div key={`${projectId}-${facts.loading}`} aria-label="Agents" role="region" className="flex shrink-0 flex-col px-1 tabular-nums empty:hidden">
         <ActiveWork running={facts.running} playbooks={facts.playbooks} agents={facts.otherAgents} architecture={facts.architecture} abTests={facts.abTests} projectId={projectId} ticking={facts.activeCount > 0}
           onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
-        <QueuedWork queued={facts.queued} onOpenSlice={onOpenSlice} />
+        <QueuedWork queued={facts.queued} total={facts.queuedTotal} onOpenSlice={onOpenSlice} />
       </div>
       {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : (
         <EmptyState size="page" icon="bot" title="All quiet"
