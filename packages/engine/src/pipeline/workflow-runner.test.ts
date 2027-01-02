@@ -482,6 +482,78 @@ describe('live delivery steps', () => {
     }
   });
 
+  /** The feature workflow with a Checks step, picking `checkNames`, between its build and its review. */
+  const checked = (checkNames: string[]): Workflow => {
+    const flow = workflow('feature', {}, { review: { models: [REVIEWER_SLOT] }, merge: { checkNames: ['unit'] } });
+    const checks: WorkflowStep = { step_name: 'checks', step_type: 'command', adapter: 'project-check', enabled: true, models: [], max_retries: 0, timeout_ms: null, idle_timeout_ms: null, checkNames };
+    return { ...flow, steps: flow.steps.flatMap((step) => (step.step_name === 'build' ? [step, checks] : [step])) };
+  };
+  const namedChecks = (conn: SqlConnection): void => {
+    conn.prepare('DELETE FROM project_checks').run();
+    const insert = conn.prepare('INSERT INTO project_checks (position, command, name) VALUES (?, ?, ?)');
+    insert.run(0, "grep -q '^ok$' built.txt", 'lint');
+    insert.run(1, 'test -f built.txt', 'unit');
+  };
+
+  test.each([
+    { name: 'delivery-checks-step-repair: a failing Checks step is repaired and run again before review and merge', names: ['Lint'], built: 'broken',
+      steps: ['build', 'checks', 'repair', 'checks', 'review', 'merge'], ran: ['lint', 'lint', 'unit'] },
+    { name: 'selective-checks-and-skip: a Checks step naming no project check skips cleanly', names: ['e2e'], built: 'ok',
+      steps: ['build', 'checks', 'review', 'merge'], ran: ['unit'] },
+  ])('$name', async ({ names, built, steps, ran }) => {
+    const { conn, root, worktrees, cleanup } = deliveryProject();
+    try {
+      namedChecks(conn);
+      const clock = testClock();
+      const flow = checked(names);
+      const onPrompt = (cwd: string, prompt: string): void => {
+        if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), `${built}\n`);
+        if (prompt.includes('Repair this slice')) writeFileSync(join(cwd, 'built.txt'), 'ok\n');
+        if (prompt.includes('Review the change')) conn.prepare("UPDATE step_dispatches SET verdict = 'approve' WHERE step_type = 'review' AND ended_at IS NULL").run();
+      };
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+      expect(conn.prepare('SELECT step_name AS step FROM step_dispatches ORDER BY rowid').all().map((row) => row['step'])).toEqual(steps);
+      const commands = conn.prepare('SELECT command FROM check_runs ORDER BY id').all().map((row) => (String(row['command']).startsWith('grep') ? 'lint' : 'unit'));
+      expect(commands).toEqual(ran);
+      if (names[0] === 'e2e') {
+        expect(conn.prepare("SELECT outcome, summary FROM step_dispatches WHERE step_name = 'checks'").get())
+          .toEqual({ outcome: 'succeeded', summary: 'Skipped: no matching check configured' });
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  test.each([
+    { names: undefined, ran: 2 },
+    { names: ['lint'], ran: 3 },
+  ])('a Checks step picking $names spares the merge a second run only when it ran all the merge asks for', async ({ names, ran }) => {
+    const { conn, root, worktrees, cleanup } = deliveryProject();
+    try {
+      namedChecks(conn);
+      const clock = testClock();
+      const picked = checked([]);
+      const flow: Workflow = { ...picked, steps: picked.steps.filter((step) => step.step_type !== 'review').map((step) => {
+        const { checkNames: _, ...bare } = step;
+        return step.step_type === 'command' && names ? { ...bare, checkNames: names } : bare;
+      }) };
+      const onPrompt = (cwd: string): void => writeFileSync(join(cwd, 'built.txt'), 'ok\n');
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+      // Both checks once when the step ran them all; `lint`, then the merge's own two, when it did not.
+      expect(conn.prepare('SELECT count(*) AS n FROM check_runs').get()).toEqual({ n: ran });
+    } finally {
+      cleanup();
+    }
+  });
+
   test.each([
     { name: 'a worktree whose setup fails', setup: (conn: SqlConnection) => conn.transaction(() => writeSetup(conn, { workspaceCommand: 'exit 3' })), flow: workflow('docs'), step: 'build' },
   ])('$name never passes: the check did not run, and the slice holds with no retry or repair', async ({ setup, flow, step }) => {

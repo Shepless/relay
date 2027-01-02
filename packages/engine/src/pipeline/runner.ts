@@ -71,9 +71,9 @@ export interface StepAdapter {
   run(context: StepContext): Promise<StepResult>;
 }
 
-type DispatchedStepType = Exclude<WorkflowStep['step_type'], 'gate' | 'command'>;
+type DispatchedStepType = Exclude<WorkflowStep['step_type'], 'gate'>;
 
-/** One adapter per dispatched step type; a `gate` waits for the owner and dispatches nothing, and checks run inside the `merge` step. */
+/** One adapter per dispatched step type; a `gate` waits for the owner and dispatches nothing. */
 export type StepAdapters = Readonly<Record<DispatchedStepType, StepAdapter>>;
 
 export interface RunnerOptions {
@@ -160,9 +160,9 @@ function assertSkippable(step: string | null, current: WorkflowStep | undefined)
   if (step === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
 }
 
-/** Whether a check ran out of time: a merge reaped while it was checking. */
+/** Whether a check ran out of time: a Checks step reaped, or a merge reaped while it was checking. */
 const ranOutOfTime = (step: WorkflowStep, { outcome, mergePhase }: DispatchState): boolean =>
-  outcome === 'timed_out' && step.step_type === 'merge' && mergePhase !== null && CHECKING_PHASES.has(mergePhase);
+  outcome === 'timed_out' && (step.step_type === 'command' || (step.step_type === 'merge' && mergePhase !== null && CHECKING_PHASES.has(mergePhase)));
 
 /** Merge phases that run the project check: a merge reaped by its time limit in one of them is a check that ran out of time. */
 const CHECKING_PHASES: ReadonlySet<string> = new Set<MergePhase>(['checking', 'batch_checking', 'rechecking']);
@@ -192,6 +192,7 @@ const blocking = (verdict: ReviewVerdict | null): Failure['verdict'] => (approve
 /** A confirmed retest stands even if sign-off or publication stops the merge. */
 function passedLane(step: WorkflowStep, result: StepResult, checked: boolean): RepairLane | null {
   if (step.step_type === 'review' && passed(step, result)) return 'review';
+  if (step.step_type === 'command') return passed(step, result) ? 'check' : null;
   if (step.step_type !== 'merge') return null;
   const signOff = result.hold?.code === 'owner_requested' && isChecksSignOff(result.hold.reason);
   return passed(step, result) || checked || signOff ? 'check' : null;
@@ -199,7 +200,7 @@ function passedLane(step: WorkflowStep, result: StepResult, checked: boolean): R
 
 function blockedLane(step: WorkflowStep, result: StepResult): RepairLane | null {
   if (step.step_type === 'review' && result.outcome === 'succeeded' && result.verdict === 'changes_needed') return 'review';
-  if (step.step_type === 'merge' && result.failureKind === 'tests_failed') return 'check';
+  if ((step.step_type === 'merge' || step.step_type === 'command') && result.failureKind === 'tests_failed') return 'check';
   return null;
 }
 

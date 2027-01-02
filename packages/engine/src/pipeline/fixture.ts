@@ -83,7 +83,7 @@ export function scriptedAdapters(script: Record<string, Scripted[]> = {}): { ada
       return Promise.resolve(toResult(answer));
     },
   };
-  return { adapters: { agent: adapter, review: adapter, repair: adapter, merge: adapter }, calls, contexts };
+  return { adapters: { agent: adapter, review: adapter, repair: adapter, command: adapter, merge: adapter }, calls, contexts };
 }
 
 function toResult(answer: Exclude<Scripted, 'hang' | 'hang_routed'>): StepResult {

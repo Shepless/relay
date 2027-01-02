@@ -4,7 +4,7 @@
 // `project.db`, so a crash keeps the order; nothing polls.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { encodeSurfaceDetails, parseSurfaceDetails, problem, withDetails, type MergePhase } from '@relay-v3/contract';
+import { encodeSurfaceDetails, parseSurfaceDetails, problem, selectProjectChecks, withDetails, type MergePhase } from '@relay-v3/contract';
 import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { checksSignOffHold, hasOpenCheck, unruledChecks } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type DeliveryTarget, type PrFixTarget, type SliceDelivery } from '../pipeline/delivery-target';
@@ -15,7 +15,7 @@ import { clearResolution, pendingResolution } from '../pipeline/resolve-conflict
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, pushLeaseFor, readPullRequest, runCommand, upsertPullRequest, type RunCommand } from './github';
-import { guardBatch, policyCurrent, publishBatch, recoverCarried, stackBatch } from './merge-batch';
+import { guardBatch, mergeCheckNames, policyCurrent, publishBatch, recoverCarried, stackBatch } from './merge-batch';
 import { formatSliceBranch, pickAvailableBranch, resolveBranchContext } from './branch-name';
 import { ensureMilestoneBranch, fastForwardBranch, followPushedTip, mergedRange, pushIfConfigured, serializePublication, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
@@ -288,7 +288,7 @@ export class MergeQueue implements StepAdapter {
     if (context.step.checkBeforeMerge === false) return true;
     const { conn } = this.options;
     return conn.transaction(() => {
-      const empty = readProjectChecks(conn).length === 0;
+      const empty = selectProjectChecks(readProjectChecks(conn), context.step.checkNames).length === 0;
       if (conn.prepare(SET_NO_COMMANDS).run(Number(empty), context.runId).changes) {
         conn.changed('runs', context.runId);
         conn.changed('slices', context.sliceId);
@@ -360,7 +360,7 @@ export class MergeQueue implements StepAdapter {
    */
   async awaitsSharedCheck(sliceId: string, runId: string, stepName: string): Promise<boolean> {
     const { worktrees } = this.options;
-    if (this.owesSoloCheck(runId, stepName, '') || this.runsAlone(sliceId)) return false;
+    if (this.owesSoloCheck(runId, stepName, '') || this.runsAlone(sliceId, runId, stepName)) return false;
     const build = worktrees.buildFor(runId);
     if (build?.state !== 'ready' || !build.branch) return false;
     const repo = worktrees.project.repoDir;
@@ -379,9 +379,10 @@ export class MergeQueue implements StepAdapter {
     return target.mode === 'pull_request' || prFix !== null;
   }
 
-  /** Whether no check is shared: the project has none, or the slice owes a sign-off and is checked solo. */
-  private runsAlone(sliceId: string): boolean {
-    return readProjectChecks(this.options.conn).length === 0 || hasOpenCheck(this.options.conn, sliceId);
+  /** Whether no check is shared: the merge has none to run, or the slice owes a sign-off and is checked solo. */
+  private runsAlone(sliceId: string, runId: string, stepName: string): boolean {
+    const { conn } = this.options;
+    return selectProjectChecks(readProjectChecks(conn), mergeCheckNames(conn, runId, stepName)).length === 0 || hasOpenCheck(conn, sliceId);
   }
 
   /**

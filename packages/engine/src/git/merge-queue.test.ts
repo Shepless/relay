@@ -1044,6 +1044,25 @@ test.each([1, 2])('remote-merge-retest-binding: a worker pass for %s slice(s) la
   expect(conn.prepare('SELECT d.worker_id AS workerId FROM check_runs AS c JOIN step_dispatches AS d ON d.id = c.dispatch_id').all()).toEqual([{ workerId }]);
 });
 
+test.each([
+  { other: ['LINT'], ran: ['lint'] },
+  { other: ['unit'], ran: ['lint', 'unit'] },
+])('batch-merge-check-names: a merge picking $other shares a check only with one picking the same', async ({ other, ran }) => {
+  const conn = testProject();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const insert = conn.prepare('INSERT INTO project_checks (position, command, name) VALUES (?, ?, ?)');
+  insert.run(0, 'true # lint', 'lint');
+  insert.run(1, 'true # unit', 'unit');
+  const flows = { s1: workflow('feature', {}, { merge: { checkNames: ['lint'] } }), s2: workflow('feature', {}, { merge: { checkNames: other } }) };
+  const { runner, go } = await lineUp(conn, worktrees, liveOn(conn, worktrees).steps.merge, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } }, { flows });
+
+  await go();
+  expect(await runner.run('s2')).toEqual({ status: 'done' });
+
+  // Matching picks run once for the pair; differing ones each run their own.
+  expect(conn.prepare('SELECT command FROM check_runs ORDER BY id').all().map((row) => String(row['command']).slice(7))).toEqual(ran);
+});
+
 test('a batch led by a docs change still runs the project check when a follower changes a text file', async () => {
   const conn = testProject();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);

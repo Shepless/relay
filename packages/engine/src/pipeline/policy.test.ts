@@ -5,7 +5,7 @@ import { RuntimeStore } from './runtime';
 import { holdOf, type HoldDetail } from './fsm';
 import { verdictTool } from '../tools/verdict';
 import { addSlice, scriptedAdapters, sliceRow, testProject, testRunner, workflow } from './fixture';
-import { CHECK_REPAIR, conflictStep, onFailure, POST_REBASE_REPAIR, REBASE_REPAIR, repairsLeft, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
+import { CHECK_REPAIR, conflictStep, onFailure, POST_REBASE_REPAIR, REBASE_REPAIR, recheckStep, repairsLeft, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
 
 const feature = workflow('feature');
 const stepOf = (name: string): WorkflowStep => feature.steps.find((step) => step.step_name === name)!;
@@ -106,6 +106,17 @@ test('a workflow that does not repair holds a failed merge check at once, told b
 test('a merge check that did not run or ran out of time holds as check_did_not_run at once: no retry, no repair', () => {
   for (const failureKind of ['did_not_run', 'timed_out'] as const) {
     expect(onFailure(failure('merge', { failureKind }))).toMatchObject({ kind: 'owner', hold: { code: 'check_did_not_run' } });
+  }
+});
+
+test('a failed Checks step is repaired and rechecked from itself; one that did not run or timed out holds with no paid repair', () => {
+  const checks: WorkflowStep = { step_name: 'checks', step_type: 'command', adapter: 'project-check', enabled: true, models: [], max_retries: 0, timeout_ms: null, idle_timeout_ms: null };
+  const flow = { ...feature, steps: feature.steps.flatMap((step) => (step.step_name === 'build' ? [step, checks] : [step])) };
+  const failed = { ...failure('repair'), workflow: flow, step: checks };
+  expect(onFailure({ ...failed, failureKind: 'tests_failed' })).toEqual({ kind: 'repair', step: stepOf('repair') });
+  expect(recheckStep(flow)).toBe(checks);
+  for (const failureKind of ['did_not_run', 'timed_out'] as const) {
+    expect(onFailure({ ...failed, failureKind })).toMatchObject({ kind: 'owner', hold: { code: 'check_did_not_run' } });
   }
 });
 

@@ -1,8 +1,8 @@
 // The live adapters the pipeline runs on: a model step (`agent`, `review`, `repair`) routed over its own slots and run in one ACP session in the slice's
-// build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
+// build worktree; a `command` step running the project checks it names there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import { enabledSteps, encodeSurfaceDetails, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, parseSurfaceDetails, problem, ProblemError, renderSurface, selectChecksForDiff, withDetails, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type MachineNeed, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, encodeSurfaceDetails, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, parseSurfaceDetails, problem, ProblemError, renderSurface, selectChecksForDiff, selectProjectChecks, withDetails, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type MachineNeed, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, readSetup, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from 
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
-import { changedPaths, revParse, runGit } from '../git/git';
+import { backToBranch, changedPaths, revParse, runGit } from '../git/git';
 import { reviewerCount, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
 import { fetchRemoteBranch, fetchRemoteTarget, freshTargetBase, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
@@ -234,6 +234,7 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
     track: (sliceId, call) => calls.track(sliceId, call),
   });
   const model = calls.step(modelStep(deps));
+  const command = calls.step(commandStep(deps));
   const merge: StepAdapter = {
     async run(context) {
       let merged: StepResult;
@@ -251,7 +252,7 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   };
   const release = releaseAdapters(deps);
   return {
-    steps: { agent: model, review: model, repair: model, merge: calls.step(merge) },
+    steps: { agent: model, review: model, repair: model, command, merge: calls.step(merge) },
     mergeQueue,
     release: {
       notes: (context) => calls.track(`release:${context.releaseId}`, release.notes(context)),
@@ -300,6 +301,8 @@ interface CheckRecord {
   readonly batchPaths?: readonly string[];
   /** The commit the result must be for: should the worktree leave it, nothing is recorded and `BuildMovedError` is thrown. */
   readonly pinned?: string;
+  /** Set when the step runs fewer checks than the merge asks for: its pass rules no acceptance checks. */
+  readonly partial?: boolean;
 }
 
 /** The changed files of a recorded `docs` or `revert` slice when every one is documentation, else null: only then may the doc paths its checks name be ruled. */
@@ -343,8 +346,12 @@ type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases' | 'remoteJob
   readonly worktrees: Pick<Worktrees, 'changedFiles' | 'toolsEnv' | 'setUpIfPending' | 'finishAdoptions' | 'invalidateSetup'>;
 };
 
-/** What an unrecorded run (an A/B replay) checks like the Control did: the files its build changed and the step whose limits hold it. */
-interface CheckScope { readonly changedFiles: readonly string[]; readonly step: Pick<WorkflowStep, 'timeout_ms' | 'idle_timeout_ms'> }
+/** What an unrecorded run checks: the checks its step names and, for an A/B replay (checked like the Control), the files its build changed and the limits that hold it. */
+interface CheckScope {
+  readonly checkNames?: readonly string[] | undefined;
+  readonly changedFiles?: readonly string[];
+  readonly limits?: Pick<WorkflowStep, 'timeout_ms' | 'idle_timeout_ms'>;
+}
 
 /** The changed files of a worktree, listed once; undefined when git cannot list them (then nothing is skipped on their account). */
 type ChangedFiles = () => Promise<readonly string[] | undefined>;
@@ -353,10 +360,12 @@ const changedOnce = ({ worktrees }: CheckDeps, { worktree, batchPaths }: CheckRe
   return () => (listed ??= worktrees.changedFiles(worktree).catch(() => undefined));
 };
 
-/** The diff a run's checks are scoped to and the step limits that hold it: a recorded run's own, else its `scope`'s, else neither. */
-function checkScope(deps: CheckDeps, record: CheckRecord | undefined, scope: CheckScope | undefined): { diff?: ChangedFiles; limits?: CheckScope['step'] } {
-  if (record) return { diff: changedOnce(deps, record), limits: record.step };
-  return scope ? { diff: () => Promise.resolve(scope.changedFiles), limits: scope.step } : {};
+/** The diff a run's checks are scoped to, the step limits that hold it and the checks it names: a recorded run's own, else its `scope`'s, else none. */
+function checkScope(deps: CheckDeps, record: CheckRecord | undefined, scope: CheckScope | undefined): CheckScope & { diff?: ChangedFiles } {
+  if (record) return { diff: changedOnce(deps, record), limits: record.step, checkNames: record.step.checkNames };
+  if (!scope) return {};
+  const { changedFiles } = scope;
+  return { ...scope, ...(changedFiles ? { diff: () => Promise.resolve(changedFiles) } : {}) };
 }
 
 /** Beats `heartbeat` when called, at most every `HEARTBEAT_EVERY_MS`. */
@@ -452,19 +461,20 @@ function agentLease(
 }
 
 /**
- * Runs the project's checks in `cwd` (or fast-passes a docs-only slice `docsFastCheck` accepts) under one `test` lease; beats `heartbeat` at most
+ * Runs the project's checks the step (or `scope`) names, all of them when it names none, in `cwd` (or fast-passes a docs-only slice `docsFastCheck` accepts) under one `test` lease; beats `heartbeat` at most
  * every `HEARTBEAT_EVERY_MS`. With a `record`, the runs are kept as the slice's evidence and held to its step's limits, and a change
  * confined to some subfolder checks' folders runs only those and the root checks (`selectChecksForDiff`); without one, every check runs
- * unless a `scope` (nothing recorded) gives the changed files and step limits directly.
+ * unless a `scope` (nothing recorded) gives the changed files, step limits and check names directly.
  */
 export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord, scope?: CheckScope): Promise<CheckRun> {
+  const { diff, limits, checkNames } = checkScope(deps, record, scope);
+  const checks = selectProjectChecks(readProjectChecks(deps.conn), checkNames);
+  if (checks.length === 0 && checkNames?.length) return { passed: true, summary: 'Skipped: no matching check configured' };
   const need = await readyToCheck(deps, record);
-  const { diff, limits } = checkScope(deps, record, scope);
   const startedAt = deps.now();
   const docs = await docsOnlyChange(deps, record, diff);
   const fast = docsFastCheck(deps, record, docs, startedAt);
   if (fast) return fast;
-  const checks = readProjectChecks(deps.conn);
   if (checks.length === 0) return { passed: true, summary: 'No project check is set' };
   const changed = diff ? await diff() : undefined;
   const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, changed).selected : checks;
@@ -642,7 +652,7 @@ function recordChecks(
       conn.prepare(COMMAND_EVIDENCE).run(JSON.stringify({ outcome, keys }), record.dispatchId);
       conn.changed('step_dispatches', record.dispatchId);
     }
-    if (outcome !== 'passed' || record.batchPaths) return;
+    if (outcome !== 'passed' || record.batchPaths || record.partial) return;
     const proved = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
     const met = [...proved.map(({ id }) => id), ...(docs ? ruleDocsProofs(deps, record, docs) : [])];
     for (const id of met) conn.changed('acceptance_checks', id);
@@ -655,6 +665,39 @@ interface StepSource {
   readonly workflowSlug: string; readonly workflowKind: string; readonly usesWorktree: number | null;
   readonly pipelineJson: string | null;
   readonly sliceId: string; readonly title: string; readonly plan: string;
+}
+
+/**
+ * A delivery Checks step: the checks it names, run in the slice's build worktree and kept as its evidence. A pass that ran
+ * everything the merge asks for, on a committed build, names the commit it checked, so the merge need not check it again.
+ */
+function commandStep(deps: LiveDeps): StepAdapter {
+  return {
+    async run(context) {
+      const { sliceId, runId, dispatchId, step, signal, heartbeat } = context;
+      if (pairedWorkOf(deps.conn, sliceId) && !deps.worktrees.buildFor(runId)) return pairedGone();
+      const source = deps.conn.prepare(STEP_SOURCE).get(runId) as unknown as StepSource;
+      // Setup stays owed until the check holds its slot (`runCheck`).
+      const build = (await workplace(deps, context, source, true)).build!;
+      const all = readProjectChecks(deps.conn);
+      const ran = new Set(selectProjectChecks(all, step.checkNames));
+      const merge = runSteps(deps.conn, runId)?.find((each) => each.step_type === 'merge');
+      const partial = !selectProjectChecks(all, merge?.checkNames).every((check) => ran.has(check));
+      const clean = (await runGit(build.path, ['status', '--porcelain'], signal)) === '';
+      let result: CheckRun;
+      try {
+        result = await runCheck(deps, build.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree: build, partial });
+      } catch (error) {
+        if (error instanceof NoMachineError) return heldForMachine(error);
+        throw error;
+      }
+      // What a check writes into a committed build is not the slice's work.
+      if (clean && build.branch) await backToBranch(build.path, build.branch, signal);
+      if (!result.passed) return failed(result.summary, undefined, result.failureKind);
+      const checked = clean && !partial ? { headCommit: await revParse(build.path, 'HEAD') } : {};
+      return { outcome: 'succeeded', summary: result.summary, worktreeId: build.id, ...checked };
+    },
+  };
 }
 
 /** Model steps: routed over step slots, run in one ACP turn; reviews pass on their recorded `verdict` tool call. */
@@ -1543,13 +1586,13 @@ function releaseAdapters(deps: LiveDeps): Required<ReleaseAdapters> {
       recordNotesModel(conn, releaseId, written?.model ?? null);
       return { version: draft.version, baseVersion: draft.baseVersion, notes: written?.notes ?? draft.notes };
     },
-    async check({ releaseId, runId, signal, heartbeat }) {
+    async check({ releaseId, runId, step, signal, heartbeat }) {
       const store = new ReleaseStore(conn);
       const row = conn.prepare('SELECT commit_id AS commitId FROM releases WHERE id = ?').get(releaseId) as { commitId: string | null } | undefined;
       // A retried release's images are already planned at a head; otherwise the main branch's head as it stands now.
       const commitId = row?.commitId ?? store.publishPlan(releaseId)?.headCommitId ?? await worktrees.mainHead();
       // The check runs on a clean checkout of the release's commit (its dependencies installed), never the repository folder's working tree.
-      const ran = await withCleanTree(worktrees, runId, commitId, true, (tree) => runCheck(deps, tree.path, signal, heartbeat))
+      const ran = await withCleanTree(worktrees, runId, commitId, true, (tree) => runCheck(deps, tree.path, signal, heartbeat, undefined, { checkNames: step.checkNames }))
         .catch((error: unknown) => {
           if (error instanceof SetupError) throw new Error(setupFailure(error));
           throw error;

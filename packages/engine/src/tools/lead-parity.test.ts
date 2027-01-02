@@ -1218,6 +1218,17 @@ test('Lead reads, sets and resets the Architecture review model, and a malformed
   expect(reached).toHaveLength(from + 2);
 });
 
+test('lead-parity-named-checks: Lead saves a check\'s name and a step\'s picked checks, and reads the name back', async () => {
+  const parity = leadParity();
+  const checks = [{ cwd: '.', command: 'true', name: 'lint' }];
+  expect(await parity.call('project', { action: 'checks', checks })).toMatchObject({ checks });
+  expect(await parity.call('project', { action: 'checks' })).toMatchObject({ checks });
+  const steps = CUSTOM.steps.map((step) => (step.step_type === 'merge' ? { ...step, checkNames: ['lint'] } : step));
+  const from = reached.length;
+  await parity.call('workflow', { action: 'save', workflow: { ...CUSTOM, steps } });
+  expect(reached.slice(from)).toMatchObject([{ name: 'global.workflows.change', input: { workflow: { steps: steps.map(({ step_name }) => (step_name === 'merge' ? { checkNames: ['lint'] } : { step_name })) } } }]);
+});
+
 test('every worker tool is live in the assembled ToolServer, the verdict only on a review step', async () => {
   const parity = leadParity();
   made(parity);

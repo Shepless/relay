@@ -524,7 +524,8 @@ export class AbTestRunner {
     const changed = await this.options.worktrees.changedFiles(worktree);
     if (changed.length === 0) return { ...failed('The build made no changes: an empty build is not a build'), failureKind: 'empty_build' };
     const { conn, blobs, worktrees, leases } = this.options;
-    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step: workflow.steps.find((s) => s.enabled && s.step_type === 'merge') ?? step });
+    const held = workflow.steps.find((s) => s.enabled && s.step_type === 'merge') ?? step;
+    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, limits: held, checkNames: held.checkNames });
     return ran.passed ? { outcome: 'succeeded', summary: `${changed.length} files changed; ${ran.summary}` } : { ...failed(ran.summary), ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) };
   }
 

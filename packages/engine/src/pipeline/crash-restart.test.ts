@@ -56,7 +56,7 @@ function crashingAdapters(crashAt: number, clock: ReturnType<typeof testClock>):
     return new Promise(() => {});
   };
   const adapter = { run };
-  return { adapters: { agent: adapter, review: adapter, repair: adapter, merge: adapter }, resume: scripted.adapters, reached };
+  return { adapters: { agent: adapter, review: adapter, repair: adapter, command: adapter, merge: adapter }, resume: scripted.adapters, reached };
 }
 
 test('a crash at every dispatch resumes from pipeline_runtime with nothing lost and the slice never stuck', async () => {

@@ -100,7 +100,7 @@ export interface Failure {
 }
 
 /** Only a failed check or a review asking for changes is something a repair can fix. */
-const REPAIRABLE = new Set(['review', 'repair']);
+const REPAIRABLE = new Set(['command', 'review', 'repair']);
 
 /** The workflow's enabled repair step, if it has one. */
 export function repairStep(workflow: Workflow): WorkflowStep | undefined {
@@ -116,9 +116,9 @@ export function conflictStep(workflow: Workflow): WorkflowStep | undefined {
   return coder ? { ...coder, step_name: RESOLVE_CONFLICT, step_type: 'repair' } : undefined;
 }
 
-/** Where checks start again after a repair: the first review. */
+/** Where checks start again after a repair: the first Checks or review step. */
 export function recheckStep(workflow: Workflow): WorkflowStep | undefined {
-  return workflow.steps.find((step) => step.enabled && step.step_type === 'review');
+  return workflow.steps.find((step) => step.enabled && (step.step_type === 'command' || step.step_type === 'review'));
 }
 
 /** The step a failed merge check is repaired on: the workflow's repair step under a recovery name. */

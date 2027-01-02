@@ -628,7 +628,7 @@ export class PlaybookRunner {
       const signal = AbortSignal.any([driven.abort.signal, own.signal]);
       let ran: Ran;
       try {
-        ran = step.step_type === 'command' ? await this.check(run, dispatchId, signal) : await this.model(run, step, dispatchId, prior, tried, signal, onSession, round === null ? undefined : { peers, lane });
+        ran = step.step_type === 'command' ? await this.check(run, step, dispatchId, signal) : await this.model(run, step, dispatchId, prior, tried, signal, onSession, round === null ? undefined : { peers, lane });
       } catch (error) {
         ran = failed(reasonOf(error));
       } finally {
@@ -669,10 +669,10 @@ export class PlaybookRunner {
     return { kind: 'failed', reason, cause, artifacts, final: lanes.every((each) => each.final), routes: lanes.flatMap(({ result }) => result.route ?? []) };
   }
 
-  /** A `command` step: the project check, in the run's copy or the repository, under a `test` lease. */
-  private async check(run: Run, dispatchId: DispatchId, signal: AbortSignal): Promise<Ran> {
+  /** A `command` step: the project checks it names, in the run's copy or the repository, under a `test` lease. */
+  private async check(run: Run, { checkNames }: WorkflowStep, dispatchId: DispatchId, signal: AbortSignal): Promise<Ran> {
     const deps = { conn: this.conn, blobs: this.options.blobs, worktrees: this.options.worktrees, now: this.now, ...(this.options.leases ? { leases: this.options.leases } : {}) };
-    const ran = await runCheck(deps, await this.cwdOf(run), signal, () => this.store.heartbeat(dispatchId, this.now()));
+    const ran = await runCheck(deps, await this.cwdOf(run), signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { checkNames });
     return { result: { outcome: ran.passed ? 'succeeded' : 'failed', summary: ran.summary, ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) }, artifacts: [] };
   }
 

@@ -1,6 +1,7 @@
 // Landing several waiting slices at once: the ones queued behind the merge queue's head, on its lane, are stacked onto it
 // in the head's own build worktree (whose installs and caches are warm), so one check covers them all and the branch moves
 // once. The stack is detached, so no branch moves until then. Git refs alone say what a crash interrupted: no table does.
+import type { WorkflowStep } from '@relay-v3/contract';
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { hasOpenCheck } from '../pipeline/acceptance-gate';
 import { readSliceDelivery, type SliceDelivery } from '../pipeline/delivery-target';
@@ -65,6 +66,7 @@ const QUEUED = `SELECT s.id AS sliceId, p.run_id AS runId, s.current_step AS ste
   WHERE p.merge_queue_seq IS NOT NULL ORDER BY p.merge_queue_seq LIMIT ?`;
 const STILL_QUEUED = `SELECT 1 FROM slices AS s JOIN pipeline_runtime AS p ON p.slice_id = s.id
   WHERE s.id = ? AND p.run_id = ? AND p.merge_queue_seq IS NOT NULL AND s.state = 'active' AND s.hold_code IS NULL`;
+const RUN_PIPELINE = 'SELECT pipeline_json AS workflow FROM runs WHERE id = ?';
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
 const SET_MERGED = "UPDATE worktrees SET state = 'merged' WHERE id = ? AND removed_at IS NULL";
 
@@ -75,11 +77,26 @@ interface Queued extends BatchSlice {
   readonly running: number;
 }
 
-/** Waiting at its merge step with nothing of it under way. */
-function waitsToMerge({ step, workflow, runnable, running }: Queued): boolean {
-  const { steps } = JSON.parse(workflow) as { steps: { step_name: string; step_type: string; checkBeforeMerge?: boolean }[] };
+type Merging = Pick<WorkflowStep, 'step_name' | 'step_type' | 'checkBeforeMerge' | 'checkNames'>;
+
+const stepIn = (workflow: string, name: string): Merging | undefined =>
+  (JSON.parse(workflow) as { steps: Merging[] }).steps.find((each) => each.step_name === name);
+
+/** The check names the run's merge step picks; undefined when it runs them all. */
+export function mergeCheckNames(conn: SqlConnection, runId: string, stepName: string): readonly string[] | undefined {
+  const run = conn.prepare(RUN_PIPELINE).get(runId) as { workflow: string } | undefined;
+  return run && stepIn(run.workflow, stepName)?.checkNames;
+}
+
+/** The same for two merges that run the same checks, so one batch check covers both. */
+const selectionKey = (names: readonly string[] = []): string => JSON.stringify(names.map((name) => name.trim().toLowerCase()).sort());
+
+/** Waiting at its merge step, with nothing of it under way, to run the checks `selection` names. */
+function waitsToMerge({ step, workflow, runnable, running }: Queued, selection: string): boolean {
+  if (runnable !== 1 || running !== 0) return false;
+  const merge = stepIn(workflow, step);
   // A slice with checks off is never stacked into another's batch check: it ends the batch.
-  return runnable === 1 && running === 0 && steps.some((each) => each.step_name === step && each.step_type === 'merge' && each.checkBeforeMerge !== false);
+  return merge?.step_type === 'merge' && merge.checkBeforeMerge !== false && selectionKey(merge.checkNames) === selection;
 }
 
 /** Which local branch a delivery lands on: the target, or one milestone's; null for a pull request (a fix's included), which never batches. */
@@ -92,14 +109,15 @@ export function laneKey(delivery: SliceDelivery | undefined): string | null {
 
 /**
  * The slices queued right behind the head on its lane, in queue order. It ends at the first one that is on another lane,
- * not simply waiting, to be checked on its own or still owing the owner a check's sign-off, so no slice ever lands ahead of one queued before it that it may depend on.
+ * not simply waiting, picking different checks, to be checked on its own or still owing the owner a check's sign-off, so no slice ever lands ahead of one queued before it that it may depend on.
  */
 function followers(conn: SqlConnection, head: BatchSlice, alone: (runId: string) => boolean): BatchSlice[] {
   const [first, ...rest] = conn.prepare(QUEUED).all(MAX_MERGE_BATCH) as unknown as Queued[];
   const lane = laneKey(readSliceDelivery(conn, head.sliceId));
   // A slice owing a sign-off is checked solo, so its checks are ruled before anything lands with it.
   if (first?.sliceId !== head.sliceId || lane === null || hasOpenCheck(conn, head.sliceId)) return [];
-  const end = rest.findIndex((each) => !waitsToMerge(each) || alone(each.runId) || hasOpenCheck(conn, each.sliceId) || laneKey(readSliceDelivery(conn, each.sliceId)) !== lane);
+  const selection = selectionKey(stepIn(first.workflow, first.step)?.checkNames);
+  const end = rest.findIndex((each) => !waitsToMerge(each, selection) || alone(each.runId) || hasOpenCheck(conn, each.sliceId) || laneKey(readSliceDelivery(conn, each.sliceId)) !== lane);
   return (end === -1 ? rest : rest.slice(0, end)).map(({ sliceId, runId }) => ({ sliceId, runId }));
 }
 
