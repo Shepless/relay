@@ -551,18 +551,25 @@ function TimelineStepPlace({ worker, machineName, placed, live }: { worker: stri
   </>;
 }
 
-function TimelineStepHeader({ step, worker, machineName, placed, live, onOpen }: { step: RunStep; worker: string | undefined; machineName: string | undefined; placed: boolean; live: string | undefined; onOpen: (step: TranscriptStep) => void }) {
-  const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
+/** Which round and parallel lane a step is, and the verdict of a review that blocks the work. */
+function TimelineStepLabels({ step }: { step: RunStep }) {
   const round = step.round ?? step.attempt ?? 1;
   const lane = laneText(step.lane, step.laneCount);
+  return <>
+    {round > 1 && <span>{`attempt ${round}`}</span>}
+    {lane && <span>{lane}</span>}
+    {blocksWork(step.verdict) && <span className="font-medium text-destructive">{plainLabel(step.verdict!)}</span>}
+  </>;
+}
+
+function TimelineStepHeader({ step, worker, machineName, placed, live, onOpen }: { step: RunStep; worker: string | undefined; machineName: string | undefined; placed: boolean; live: string | undefined; onOpen: (step: TranscriptStep) => void }) {
+  const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
   return (
     <header className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         {step.startedAt != null && <time>{new Date(step.startedAt).toLocaleTimeString()}</time>}
         <b className="text-[13px] font-medium text-foreground">{cap(plainTitle(step.name))}</b>
-        {round > 1 && <span>{`attempt ${round}`}</span>}
-        {lane && <span>{lane}</span>}
-        {blocksWork(step.verdict) && <span className="font-medium text-destructive">{plainLabel(step.verdict!)}</span>}
+        <TimelineStepLabels step={step} />
         {step.model && (
           <ModelBadge
             model={step.model}
