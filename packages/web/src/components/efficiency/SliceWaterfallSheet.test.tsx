@@ -151,3 +151,20 @@ test('drill views render retryable message on read error', async () => {
   click(button('Try again'));
   expect(view.calls('efficiency.sliceWaterfall')).toHaveLength(2);
 });
+
+test('side-by-side reviews read as lanes, not tries, a blocking verdict never reads as a pass, and only a second round is a retry', async () => {
+  const review = (dispatchId: string, attempt: number, round: number, lane: number, verdict: string) =>
+    step({ dispatchId, stepName: 'review', stepType: 'review', attempt, round, lane, laneCount: 2, verdict });
+  const first = [review('r1', 1, 1, 1, 'approve'), review('r2', 2, 1, 2, 'changes_needed')];
+  const view = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} />);
+  await view.answer('efficiency.sliceWaterfall', waterfall({ steps: first }));
+  expect(section('Slice figures')?.textContent).toContain('Tries1First pass');
+  expect(stepRows()[0]?.textContent).toContain('Review · lane 1/2');
+  expect(stepRows()[1]?.textContent).toContain('Review · lane 2/2Opus · changes needed');
+  expect(text()).not.toContain('try 2');
+
+  const again = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_B} />);
+  await again.answer('efficiency.sliceWaterfall', waterfall({ sliceId: SLICE_B, steps: [...first, review('r3', 3, 2, 1, 'approve'), review('r4', 4, 2, 2, 'approve')] }));
+  expect(text()).toContain('Tries21 retry');
+  expect(text()).toContain('Review · try 2 · lane 2/2');
+});

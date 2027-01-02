@@ -13,7 +13,7 @@ import { DrillPage } from '../relay/Mobile';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { SliceStatusBadge, WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import { DetailHeader, Page } from '../relay/Templates';
-import { stepTranscriptOf, type TranscriptStep } from '../SliceStepTrack';
+import { blocksWork, stepTranscriptOf, type TranscriptStep } from '../SliceStepTrack';
 import { CheckCommand } from './CheckTelemetry';
 import { useDrilldown } from './drilldown';
 import { EditorialBarHeader, hatchStyle, ModelGlyph, modelVisualOf } from './EditorialBarRow';
@@ -66,6 +66,7 @@ function layout(steps: readonly Step[]): { readonly bars: readonly Bar[]; readon
 }
 
 const failed = (step: Step): boolean => step.failureKind !== null || step.outcome === 'failed' || step.outcome === 'timed_out';
+const roundOf = (step: Step): number => step.round ?? step.attempt;
 const orDash = (value: number | null, show: (value: number) => string): string => (value === null ? DASH : show(value));
 const formatStepCost = (usd: number | null, source: Step['costSource']): string => {
   if (usd === null || source === 'unknown') return DASH;
@@ -134,6 +135,14 @@ function StepDetails({ step, onTranscript }: { readonly step: Step; readonly onT
 }
 
 function stepSubtitle(step: Step): ReactNode {
+  if (blocksWork(step.verdict)) {
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-destructive" />
+        {[step.model === null ? null : modelLabel(step.model), plainLabel(step.verdict!).toLowerCase()].filter(Boolean).join(' · ')}
+      </span>
+    );
+  }
   const isFailed = failed(step);
   if (isFailed) {
     return (
@@ -172,6 +181,12 @@ function StepRow({ step, bar, onTranscript }: { readonly step: Step; readonly ba
   const name = ownerLabel('step', step.stepName);
   const label = `${name}: ${span(step.activeMs)} working, ${span(step.waitMs)} waiting`;
   const costDisplay = formatStepCost(step.costUsd, step.costSource);
+  const round = roundOf(step);
+  const title = [
+    name,
+    round > 1 ? `try ${round}` : null,
+    (step.laneCount ?? 1) > 1 && step.lane != null ? `lane ${step.lane}/${step.laneCount}` : null,
+  ].filter(Boolean).join(' · ');
 
   return (
     <li className="border-b border-edge">
@@ -186,7 +201,7 @@ function StepRow({ step, bar, onTranscript }: { readonly step: Step; readonly ba
             {visual.shape !== null && <ModelGlyph shape={visual.shape} color={visual.color} />}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px] leading-[18px] font-medium text-foreground">
-                {step.attempt > 1 ? `${name} · try ${step.attempt}` : name}
+                {title}
               </span>
               <span className="block truncate text-xs leading-4 text-muted-foreground">{stepSubtitle(step)}</span>
             </span>
@@ -196,7 +211,7 @@ function StepRow({ step, bar, onTranscript }: { readonly step: Step; readonly ba
               <span
                 role="img"
                 aria-label={label}
-                className={cn('absolute inset-y-0 flex min-w-[3px] overflow-hidden rounded-[2px]', failed(step) && 'ring-1 ring-destructive')}
+                className={cn('absolute inset-y-0 flex min-w-[3px] overflow-hidden rounded-[2px]', (failed(step) || blocksWork(step.verdict)) && 'ring-1 ring-destructive')}
                 style={{ left: `${bar.left}%`, width: `${bar.width}%` }}
               >
                 <span
@@ -227,8 +242,9 @@ function Summary({ slice }: { readonly slice: Waterfall }) {
   const workingMs = summary.llmActiveMs + summary.checkDurationMs;
   const waitingMs = (summary.queueWaitMs ?? 0) + (summary.holdWaitMs ?? 0) + summary.checkLeaseWaitMs;
   const repairs = steps.filter((step) => step.stepType === 'repair').length;
-  const retries = steps.filter((step) => step.attempt > 1).length;
-  const tries = steps.length === 0 ? 0 : Math.max(1, ...steps.map((step) => step.attempt));
+  // A retry is a later round of a step; the lanes that ran side by side within one round count once.
+  const retries = new Set(steps.filter((step) => roundOf(step) > 1).map((step) => JSON.stringify([step.stepName, roundOf(step)]))).size;
+  const tries = steps.length === 0 ? 0 : Math.max(1, ...steps.map(roundOf));
   const triesSub = repairs > 0
     ? `${repairs} ${repairs === 1 ? 'repair' : 'repairs'}`
     : retries > 0

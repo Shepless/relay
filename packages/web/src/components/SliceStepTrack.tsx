@@ -306,6 +306,9 @@ export function StepGlyph({ name, type }: { readonly name: string; readonly type
   return <Icon name={glyph} size={14} className="text-muted-foreground" />;
 }
 
+/** Whether a review's verdict blocks the work, so its step must never read as a pass. */
+export const blocksWork = (verdict: string | null | undefined): boolean => verdict === 'changes_needed' || verdict === 'needs_decision';
+
 export function TimelineRow({ name, status, label = status, children }: {
   readonly name: string; readonly status: string; readonly label?: string; readonly children: ReactNode;
 }) {

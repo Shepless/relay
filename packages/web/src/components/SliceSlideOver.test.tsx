@@ -529,6 +529,36 @@ test('Timeline links both dual-review lanes of one step, though the lower attemp
   openers.forEach((opener) => act(() => opener.click()));
   expect(screen.transcripts()).toEqual([S1, S2]);
 });
+test('Timeline and checks show side-by-side reviews as lanes, keep attempt 2 for the next round, and match events by attempt or round', async () => {
+  const screen = await open();
+  const lane = (n: number, round: number, laneNo: number, verdict: 'approve' | 'changes_needed') => ({
+    name: 'review', type: 'review', status: 'succeeded', startedAt: round * 300, endedAt: round * 300 + 1, attempt: n, round, lane: laneNo, laneCount: 2, verdict,
+    dispatchId: `88888888-8888-4888-8888-88888888888${n}` as DispatchId, sessionId: null,
+  });
+  const steps = [lane(1, 1, 1, 'approve'), lane(2, 1, 2, 'changes_needed'), lane(3, 2, 1, 'approve'), lane(4, 2, 2, 'approve')];
+  // Round one as recorded with raw attempts, round two with rounds.
+  await screen.show(detail({ events: [
+    { at: 600, kind: 'dispatch', detail: 'Review (attempt 2)' },
+    { at: 600, kind: 'dispatch', detail: 'Review (attempt 2)' },
+    { at: 300, kind: 'dispatch', detail: 'Review (attempt 2)' },
+    { at: 300, kind: 'dispatch', detail: 'Review' },
+  ] }));
+  await screen.answer('pipeline.runs', { more: false, runs: [{ runId: '44444444-4444-4444-8444-444444444444', sliceId: SLICE, sessionId: null, step: 'review', status: 'succeeded', startedAt: 200, endedAt: 700, steps }] });
+  tab('Timeline');
+  const timeline = document.querySelector('[aria-label="Timeline"]')!;
+  expect(timeline.textContent).not.toContain('Step started');
+  const rows = Array.from(timeline.querySelectorAll('li[data-step="review"]'), (row) => row.textContent ?? '');
+  expect(rows).toHaveLength(4);
+  expect(rows[0]).toContain('Reviewlane 1 of 2');
+  expect(rows[1]).toContain('Reviewlane 2 of 2Changes needed');
+  expect(rows[1]).not.toContain('attempt');
+  expect(rows[3]).toContain('Reviewattempt 2lane 2 of 2');
+  expect(timeline.querySelectorAll('[aria-label="Changes needed"]')).toHaveLength(1);
+  tab('Checks');
+  const read = waterfall([{ checkRunId: 1, outcome: 'passed' }]);
+  await screen.answer('efficiency.sliceWaterfall', { ...read, steps: read.steps.map((each) => ({ ...each, attempt: 2, round: 1, lane: 2, laneCount: 2 })) });
+  expect(document.body.textContent).toContain('Attempt 1 · lane 2 of 2');
+});
 test('Changes waits for the slice view before diffing, stays read-only on non-gate holds, keeps the sheet open on composer Esc, and clears drafts on resolve even after unmounting', async () => {
   const screen = await open();
   expect(screen.calls('git.diff')).toEqual([]); // waits until the slice view arrives

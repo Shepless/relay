@@ -1,4 +1,4 @@
-import { CHECK_RUNS_MAX, formatCheckLabel, parseSurfaceDetails, renderSurface, ownerLabel, readPlan, type RpcOutput, type SliceId, type SliceStatus, type RenderedSurface } from '@relay-v3/contract';
+import { CHECK_RUNS_MAX, formatCheckLabel, parseSurfaceDetails, renderSurface, ownerLabel, plainLabel, readPlan, type RpcOutput, type SliceId, type SliceStatus, type RenderedSurface } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -19,7 +19,7 @@ import { HostBadge, ModelBadge } from './relay/StepRunner';
 import { useMachineName, useWorkerNames } from './worker-names';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
-import { duration, elapsed, SliceStepTrack, ModelPill, slotWaitLabel, TimelineRow, TranscriptButton, useNow, useRailSlice, waitsForSlot, type TranscriptStep } from './SliceStepTrack';
+import { blocksWork, duration, elapsed, SliceStepTrack, ModelPill, slotWaitLabel, TimelineRow, TranscriptButton, useNow, useRailSlice, waitsForSlot, type TranscriptStep } from './SliceStepTrack';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type Plan = ReturnType<typeof readPlan>;
@@ -258,12 +258,15 @@ function useCheckOutputs(projectId: string, { sliceId, evidence }: Detail, faile
   };
 }
 
+/** A dispatch's place among the models that ran its step side by side; null for a step run on one model. */
+const laneText = (lane: number | undefined, laneCount = 1): string | null => (laneCount > 1 && lane !== undefined ? `lane ${lane} of ${laneCount}` : null);
+
 const checkFailed = ({ outcome }: CheckRun) => outcome !== 'passed' && outcome !== 'skipped';
 
 function ProjectChecks({ projectId, detail }: { projectId: string; detail: Detail }) {
   const { sliceId } = detail;
   const { value, error, retry } = useDrilldown('efficiency.sliceWaterfall', { sliceId }, projectId);
-  const checks = value?.steps.flatMap(({ attempt, checkRuns }) => checkRuns.map(check => ({ attempt, check })));
+  const checks = value?.steps.flatMap(({ attempt, round = attempt, lane, laneCount, checkRuns }) => checkRuns.map(check => ({ round, lane: laneText(lane, laneCount), check })));
   const outputs = useCheckOutputs(projectId, detail, checks?.flatMap(({ check }) => checkFailed(check) ? [check.checkRunId] : []) ?? []);
   return (
     <FlatGroup label="Project checks" className="max-md:-mx-4">
@@ -272,12 +275,12 @@ function ProjectChecks({ projectId, detail }: { projectId: string; detail: Detai
           : checks.length === 0 ? <div className="px-4 py-2 md:px-0"><EmptyState size="inline" description="No project checks yet." /></div>
             : (
               <FlatList aria-label="Project checks">
-                {checks.map(({ attempt, check }) => <SliceRow key={check.checkRunId} className="min-h-9 flex-wrap gap-2 text-xs">
+                {checks.map(({ round, lane, check }) => <SliceRow key={check.checkRunId} className="min-h-9 flex-wrap gap-2 text-xs">
                   <StepNode state={check.outcome === 'passed' ? 'done' : 'failed'} label={ownerLabel('checkOutcome', check.outcome)} />
                   <span className="min-w-0 flex-1" title={ownerLabel('checkPhase', check.phase)}>
                     <CheckCommand cwd={check.cwd} command={check.command} />
                   </span>
-                  <span className="shrink-0 text-muted-foreground tabular-nums">Attempt {attempt} · {elapsed(check.durationMs)}</span>
+                  <span className="shrink-0 text-muted-foreground tabular-nums">Attempt {round}{lane && ` · ${lane}`} · {elapsed(check.durationMs)}</span>
                   {checkFailed(check) && (
                     <CheckFailure projectId={projectId} title={value.title} check={check} output={outputs.outputOf(check.checkRunId)} />
                   )}
@@ -550,12 +553,16 @@ function TimelineStepPlace({ worker, machineName, placed, live }: { worker: stri
 
 function TimelineStepHeader({ step, worker, machineName, placed, live, onOpen }: { step: RunStep; worker: string | undefined; machineName: string | undefined; placed: boolean; live: string | undefined; onOpen: (step: TranscriptStep) => void }) {
   const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
+  const round = step.round ?? step.attempt ?? 1;
+  const lane = laneText(step.lane, step.laneCount);
   return (
     <header className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         {step.startedAt != null && <time>{new Date(step.startedAt).toLocaleTimeString()}</time>}
         <b className="text-[13px] font-medium text-foreground">{cap(plainTitle(step.name))}</b>
-        {(step.attempt ?? 1) > 1 && <span>{`attempt ${step.attempt}`}</span>}
+        {round > 1 && <span>{`attempt ${round}`}</span>}
+        {lane && <span>{lane}</span>}
+        {blocksWork(step.verdict) && <span className="font-medium text-destructive">{plainLabel(step.verdict!)}</span>}
         {step.model && (
           <ModelBadge
             model={step.model}
@@ -586,7 +593,7 @@ function RevisionMetadata({ revision, diff }: { revision: Revision; diff: Diff |
 function TimelineStep({ projectId, step, worker, machineName, placed = false, live, onOpen, children }: { readonly projectId: string; readonly step: RunStep; readonly worker?: string | undefined; readonly machineName?: string | undefined; readonly placed?: boolean; readonly live?: string | undefined; readonly onOpen: (step: TranscriptStep) => void; readonly children?: ReactNode }) {
   const outcome = outcomeOf(step.summary);
   return (
-    <TimelineRow name={step.name} status={step.status}>
+    <TimelineRow name={step.name} status={blocksWork(step.verdict) ? 'failed' : step.status} {...(blocksWork(step.verdict) ? { label: plainLabel(step.verdict!) } : {})}>
       <TimelineStepHeader step={step} worker={worker} machineName={machineName} placed={placed} live={live} onOpen={onOpen} />
       <div className="flex flex-wrap items-center gap-x-3 empty:hidden [&_button]:rounded-none [&_button]:px-0 [&_button]:ring-0 [&_button>b]:text-inherit">
         <StepTokenBadge step={step} />
@@ -599,29 +606,38 @@ function TimelineStep({ projectId, step, worker, machineName, placed = false, li
   );
 }
 
-/** The slice event feed exposes dispatch time and its step/attempt caption. Match each once so events outside the loaded runs remain visible. */
+/**
+ * The slice event feed exposes dispatch time and its step/attempt caption. Match each once so events outside the loaded runs
+ * remain visible. A caption may count the raw attempt (as recorded) or the round, which differ for side-by-side lanes.
+ */
 function unmatchedEvents(events: Detail['events'], runs: readonly Run[]): Detail['events'] {
-  const dispatches = new Map<string, number>();
-  for (const run of runs) {
-    for (const step of run.steps ?? []) {
-      if (step.startedAt == null) continue;
+  const steps = runs.flatMap((run) => run.steps ?? []);
+  const matched = new Set<Detail['events'][number]>();
+  const used = new Set<RunStep>();
+  // Every raw attempt is matched before any round, so a lane never takes the event that names another's attempt.
+  for (const numberOf of [(step: RunStep) => step.attempt ?? 1, (step: RunStep) => step.round ?? step.attempt ?? 1]) {
+    const open = new Map<string, RunStep[]>();
+    for (const step of steps) {
+      if (step.startedAt == null || used.has(step)) continue;
       // The engine tells a dispatch's step by its display name (`ownerLabel`), so the key is built the same way.
       const name = ownerLabel('step', step.name.trim());
-      const detail = (step.attempt ?? 1) > 1 ? `${name} (attempt ${step.attempt})` : name;
-      const key = JSON.stringify([step.startedAt, detail]);
-      dispatches.set(key, (dispatches.get(key) ?? 0) + 1);
+      const number = numberOf(step);
+      const key = JSON.stringify([step.startedAt, number > 1 ? `${name} (attempt ${number})` : name]);
+      open.set(key, [...open.get(key) ?? [], step]);
+    }
+    for (const event of events) {
+      if (event.kind !== 'dispatch' || matched.has(event)) continue;
+      const step = open.get(JSON.stringify([event.at, event.detail]))?.pop();
+      if (step === undefined) continue;
+      used.add(step);
+      matched.add(event);
     }
   }
   return events.filter(event => {
     if (event.kind === 'step' && event.detail === '') {
       return !runs.some(run => run.steps?.length && run.startedAt <= event.at && (run.endedAt == null || event.at <= run.endedAt));
     }
-    if (event.kind !== 'dispatch') return true;
-    const key = JSON.stringify([event.at, event.detail]);
-    const matches = dispatches.get(key) ?? 0;
-    if (matches === 0) return true;
-    dispatches.set(key, matches - 1);
-    return false;
+    return !matched.has(event);
   });
 }
 
