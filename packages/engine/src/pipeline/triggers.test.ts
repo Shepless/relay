@@ -59,7 +59,7 @@ function harness({ noLead = false } = {}) {
       conn, blobs, worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       snapshots, recordsDir: join(dir, 'records'), now: clock.now,
     });
-    const triggers = new TriggerEngine({ conn, playbooks, workflows: () => host.workflows, recordsDir: join(dir, 'records'), now: clock.now, every: () => () => undefined });
+    const triggers = new TriggerEngine({ conn, readBlob: () => '', playbooks, workflows: () => host.workflows, recordsDir: join(dir, 'records'), now: clock.now, every: () => () => undefined });
     started.push({ playbooks, triggers });
     return { playbooks, triggers };
   };
@@ -121,6 +121,16 @@ test('save validates a trigger, list reports it with its next slot, and edits ke
   expect(triggers.toggle(hourly.triggerId, false)).toMatchObject({ enabled: false, nextFireAt: null });
   triggers.remove(hourly.triggerId);
   expect(triggers.list()).toEqual([]);
+});
+
+test('the event facts are added whole after an objective at its limit', () => {
+  const { conn, start } = harness();
+  const { triggers } = start();
+  const objective = 'o'.repeat(8000);
+  const { triggerId } = triggers.save({ workflowSlug: 'pb', objective, eventKind: 'baseline_failed' });
+  expect(() => triggers.save({ workflowSlug: 'pb', objective: `${objective}o`, eventKind: 'baseline_failed' })).toThrow('at most 8000 characters');
+  triggers.test(triggerId);
+  expect(runs(conn)[0]!.objective).toMatch(/^o{8000}\n\n## Trigger Context\n\n- trigger: manual test \(Run now\)\n- firedAt: \S+$/);
 });
 
 test('triggers-via-outbox: a failed start retries independently while edits, removal and guards skip stale work', async () => {
@@ -295,7 +305,7 @@ test('re-enabling a schedule fires no slot from before, and close stops the tick
   let ticker: (() => void) | null = null;
   let cancelled = 0;
   const { playbooks } = start();
-  const triggers = new TriggerEngine({ conn, playbooks, workflows: () => [PROBE], now: clock.now, every: (tick) => ((ticker = tick), () => { cancelled += 1; }) });
+  const triggers = new TriggerEngine({ conn, readBlob: () => '', playbooks, workflows: () => [PROBE], now: clock.now, every: (tick) => ((ticker = tick), () => { cancelled += 1; }) });
   const hourly = triggers.save({ workflowSlug: 'pb', objective: 'Hourly', cronExpr: '0 * * * *', enabled: false });
   triggers.start();
   clock.add(3 * HOUR);
@@ -367,7 +377,7 @@ test('runs() reads a bounded history in at most 4 queries, whole without a chat 
 
   const errors = vi.spyOn(console, 'error');
   const history = await withinBudget(conn.db, { maxQueries: 4, allowScans: { json_each: 'the at most 20 run ids and chats passed in' } }, (db) =>
-    new TriggerEngine({ conn: plainConnection(db), playbooks, workflows: () => [PROBE], recordsDir: join(dir, 'records') }).runs(triggerId));
+    new TriggerEngine({ readBlob: () => '', conn: plainConnection(db), playbooks, workflows: () => [PROBE], recordsDir: join(dir, 'records') }).runs(triggerId));
   expect(errors).not.toHaveBeenCalled();
   errors.mockRestore();
 

@@ -96,6 +96,8 @@ const visible = (session: string): string =>
 const VISIBLE = visible('?');
 /** The newest items before an ordinal, newest first; the caller turns them back into reading order. */
 const ITEMS_BEFORE = paged(ITEM_SELECT, VISIBLE, 'i.ordinal', 'ORDER BY i.ordinal DESC LIMIT ?');
+/** The newest thing the agent said in chat `?1`, past any later tool calls. */
+const LAST_REPLY = `${ITEM_SELECT} WHERE ${visible('?1')} AND i.kind IN ('assistant_message', 'agent_message_chunk') ORDER BY i.ordinal DESC LIMIT 1`;
 /** Items past ordinal `?2`, oldest first, at most `?3`: one seek of the chat's ordinal range, stopping at the limit. */
 const ITEMS_AFTER = `${ITEM_SELECT} WHERE ${visible('?1')} AND i.ordinal > ?2 ORDER BY i.ordinal LIMIT ?3`;
 /**
@@ -347,6 +349,13 @@ export class ChatReads {
     const rows = this.conn.prepare(ITEMS_BEFORE.first).all(sessionId, limit + ALIGN_REACH + 1) as unknown as ItemRow[];
     const kept = tailLength(rows, limit);
     return this.pageOf(rows.slice(0, kept).reverse(), rows.length > kept, false, false);
+  }
+
+  /** The text of the newest agent message of session `sessionId`; '' when it has said nothing. */
+  lastReply(sessionId: string): string {
+    const row = this.conn.prepare(LAST_REPLY).get(sessionId) as ItemRow | undefined;
+    const item = row && chatItem(row, this.readBlob);
+    return item?.kind === 'assistant_message' ? item.text : '';
   }
 
   /**

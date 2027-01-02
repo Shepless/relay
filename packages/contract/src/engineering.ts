@@ -6,21 +6,26 @@ export const ENGINEERING_LIMITS = {
   owners: 64, ownerBytes: 4_096, paths: 16, patterns: 32, pureRoots: 8,
 } as const;
 
-const line = (max = Infinity) => refine(string(1), (text) => {
+function utf8Bytes(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const point = char.codePointAt(0)!;
+    bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
+/** `maxBytes` is what the database column holds, where that is tighter than `max` characters of non-English text. */
+const line = (max = Infinity, maxBytes = Infinity) => refine(string(1), (text) => {
   if (text.length > max) return `at most ${max} characters`;
+  if (utf8Bytes(text) > maxBytes) return `at most ${maxBytes} bytes: use fewer non-English characters`;
   if (text !== text.trim() || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) return 'expected one line without surrounding whitespace';
   return null;
 });
 
 // Count the serialized payload, including JSON escapes, without relying on DOM or Node encoders.
 function payloadProblem(value: unknown, limit: number): string | null {
-  let bytes = 0;
-  for (const char of JSON.stringify(value)) {
-    const point = char.codePointAt(0)!;
-    bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
-    if (bytes > limit) return `encoded size exceeds ${limit} bytes`;
-  }
-  return null;
+  return utf8Bytes(JSON.stringify(value)) > limit ? `encoded size exceeds ${limit} bytes` : null;
 }
 
 const cell = line(ENGINEERING_LIMITS.cell);
@@ -68,8 +73,8 @@ const pureRoot = object({
 });
 
 const owner = refine(object({
-  id: line(64),
-  job: line(120),
+  id: line(64, 128),
+  job: line(120, 256),
   paths: refine(limited(ownerPath, ENGINEERING_LIMITS.paths), requiredUnique),
   protectedPatterns: patterns,
   pureRoots: limited(pureRoot, ENGINEERING_LIMITS.pureRoots),

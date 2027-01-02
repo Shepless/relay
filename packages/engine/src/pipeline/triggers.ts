@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { triggerReceiver, type ProjectConnection } from '../events/listeners';
 import type { EventFacts } from '../views/triggers-view';
 import { OBJECTIVE_MAX_CHARS, type PlaybookRunner } from './playbook-runner';
+import type { ReadBlob } from '../views/chat-items';
 import { readTriggerRuns, runStatusOf, type TriggerRunItem } from './trigger-runs';
 
 /**
@@ -53,6 +54,8 @@ interface TriggerEngineOptions {
   readonly playbooks: Pick<PlaybookRunner, 'runTriggered'>;
   /** The host's workflows, as it last sent them: a trigger starts one of kind `thinking`. */
   readonly workflows: () => readonly Workflow[] | undefined;
+  /** Reads a run card kept in `blobs/`. */
+  readonly readBlob: ReadBlob;
   /** Where the runs' reports are kept, for their previews in `runs`; none read without it. */
   readonly recordsDir?: string;
   readonly now?: () => number;
@@ -135,10 +138,10 @@ function guardOf(row: Row, at: number, manual: boolean): string | null {
   return null;
 }
 
-/** The objective with a `## Trigger Context` footer of `facts`, cut to the playbook objective's limit. */
-function withContext(objective: string, facts: EventFacts): string {
+/** The `## Trigger Context` footer of `facts`, added after the saved objective, whose limit it does not count toward. */
+function contextOf(facts: EventFacts): string {
   const lines = Object.entries(facts).filter(([, value]) => value !== null).map(([key, value]) => `- ${key}: ${String(value)}`);
-  return `${objective}\n\n## Trigger Context\n\n${lines.join('\n')}`.slice(0, OBJECTIVE_MAX_CHARS);
+  return `## Trigger Context\n\n${lines.join('\n')}`;
 }
 
 /** What a saved trigger fires on: exactly one of a known event or a valid schedule (trimmed). */
@@ -247,7 +250,7 @@ export class TriggerEngine {
 
   /** The trigger's newest `limit` (1–20) runs, newest first, with their steps, records, cost and report preview. */
   runs(triggerId: TriggerId, limit = DEFAULT_RUNS_LIMIT): Promise<TriggerRunItem[]> {
-    return readTriggerRuns(this.conn, triggerId, limit, this.options.recordsDir);
+    return readTriggerRuns(this.conn, triggerId, limit, this.options.recordsDir, this.options.readBlob);
   }
 
   /** Runs the trigger once now, enabled or not and cooling down or not; throws when a run of it is still open or its workflow cannot run. */
@@ -329,7 +332,8 @@ export class TriggerEngine {
   private launch(row: Row, facts: EventFacts, recheck?: (at: number) => void): { runId: RunId } {
     return this.options.playbooks.runTriggered({
       slug: row.workflowSlug,
-      objective: withContext(row.objective, facts),
+      objective: row.objective,
+      context: contextOf(facts),
       triggerId: row.id,
       onInserted: (runId, at) => {
         recheck?.(at);

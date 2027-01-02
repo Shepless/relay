@@ -31,6 +31,10 @@ test('verdict replaces blocker keys and up to 5 valid callouts while keeping his
   expect(await server.call(token, 'verdict', { ...review, checks })).toMatchObject({ ok: true });
   expect(JSON.parse(stored().config)).toMatchObject({ defectKeys: ['check:fresh'] });
 
+  const many = Array.from({ length: 40 }, (_, at) => ({ severity: 'must', text: 'Broken', defectClass: `defect-${at}` }));
+  expect(await server.call(token, 'verdict', { verdict: 'changes_needed', findings: many })).toMatchObject({ ok: true });
+  expect(JSON.parse(stored().config).defectKeys).toHaveLength(40);
+
   expect(await server.call(token, 'verdict', { verdict: 'approve' })).toMatchObject({ ok: true });
   expect(JSON.parse(stored().config)).toEqual({});
 

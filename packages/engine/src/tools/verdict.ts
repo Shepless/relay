@@ -69,7 +69,6 @@ function defectKeys(findings: readonly Finding[], rulings: readonly CheckRuling[
       keys.add(`class:${defectClass}`);
     }
   }
-  if (keys.size > 32) throw new Error('A verdict can identify at most 32 distinct blockers');
   return [...keys].sort();
 }
 

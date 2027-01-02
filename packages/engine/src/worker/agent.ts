@@ -51,14 +51,27 @@ export interface AgentOptions {
   readonly supervise?: Supervise;
 }
 
-/** Calls `line` with each whole line of the text pushed in; one that outgrows the bound is dropped. */
-function lineReader(line: (text: string) => void): (text: string) => void {
+/** Calls `line` with each whole line of the text pushed in; one past the bound is never passed on, in part or whole, and `tooLong` is told. */
+function lineReader(line: (text: string) => void, tooLong: () => void = () => undefined): (text: string) => void {
   let partial = '';
+  /** Whether the unfinished line has already outgrown the bound, so the rest of it is let go too. */
+  let over = false;
   return (text) => {
-    const parts = (partial + text).split('\n');
-    partial = parts.pop() ?? '';
-    if (partial.length > MAX_HELD) partial = '';
-    parts.forEach(line);
+    const parts = text.split('\n');
+    const tail = parts.pop() ?? '';
+    for (const part of parts) {
+      const whole = partial + part;
+      partial = '';
+      if (over) over = false;
+      else if (whole.length > MAX_HELD) tooLong();
+      else line(whole);
+    }
+    if (over) return;
+    partial += tail;
+    if (partial.length <= MAX_HELD) return;
+    partial = '';
+    over = true;
+    tooLong();
   };
 }
 
@@ -151,7 +164,17 @@ export function createWorkerAgents({ mcpCommand, lapsed, report = console.error,
         for (const chunk of workerChunks(text)) send({ type: 'job.output', jobId, stream: 'stdout', chunk });
         scan(text);
       });
-      feed = lineReader((line) => void child.stdin.write(`${localised(line, dir, tools.url, mcpCommand)}\n`));
+      /** Why the turn was ended: a message the tool would never get whole. */
+      let overlong: string | undefined;
+      feed = lineReader(
+        (line) => {
+          if (overlong === undefined) child.stdin.write(`${localised(line, dir, tools.url, mcpCommand)}\n`);
+        },
+        () => {
+          overlong = `a message to ${runner} was longer than ${MAX_HELD} characters, so it was not sent`;
+          child.kill('SIGTERM');
+        },
+      );
       for (const chunk of held ?? []) feed(chunk);
       held = null;
 
@@ -167,9 +190,10 @@ export function createWorkerAgents({ mcpCommand, lapsed, report = console.error,
           tools.close();
           forget?.();
           const outcome: AgentOutcome = signal.aborted ? { status: 'cancelled', exitCode }
-            : refused ? { status: 'failed', exitCode, error: problem(runner) }
-              : error !== undefined ? { status: 'failed', exitCode, error }
-                : { status: 'succeeded', exitCode };
+            : overlong !== undefined ? { status: 'failed', exitCode, error: overlong }
+              : refused ? { status: 'failed', exitCode, error: problem(runner) }
+                : error !== undefined ? { status: 'failed', exitCode, error }
+                  : { status: 'succeeded', exitCode };
           if (child.stdout.readableEnded || child.stdout.destroyed) return done(outcome);
           const drain = setTimeout(() => child.stdout.destroy(), DRAIN_MS);
           child.stdout.once('close', () => {

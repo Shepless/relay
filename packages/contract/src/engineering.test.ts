@@ -57,6 +57,11 @@ test('owner-validation accepts literal calls and imports and rejects unsafe or a
     { id: '' }, { job: ' ' }, { paths: [] }, { paths: ['a', 'a'] }, { protectedPatterns: [] },
     { pureRoots: [{ ...root, forbiddenPatterns: [] }] }, { counts: [0] },
   ]) expect(valid(changes)).toBe(false);
+  // The database holds 256 bytes of a job, so 120 characters of non-English text do not all fit.
+  expect(valid({ job: '界'.repeat(85) })).toBe(true);
+  expect(valid({ job: '界'.repeat(86) })).toBe(false);
+  expect(valid({ job: 'j'.repeat(120) })).toBe(true);
+  expect(valid({ id: '界'.repeat(43) })).toBe(false);
   for (const changes of [{ job: 'Other' }, { id: 'other' }]) {
     expect(subsystemOwners.safeParse([owner, { ...owner, ...changes }]).ok).toBe(false);
   }

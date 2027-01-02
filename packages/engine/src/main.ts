@@ -171,7 +171,7 @@ const playbooks = new PlaybookRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed, onTurnUsage, externalMcp: external,
 });
 // Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
-const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
+const triggers = new TriggerEngine({ conn, playbooks, recordsDir, readBlob: (hash) => blobs.read(hash), workflows: () => session.snapshots.workflows?.workflows });
 // Due reminders use the primary Lead or their own conversation subscription.
 const reminders = new ReminderEngine({ conn, blobs });
 // The dispatcher delivers A/B scorecards to the current Primary Lead. Only apply uses the host bridge.

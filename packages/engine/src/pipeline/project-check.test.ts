@@ -178,7 +178,7 @@ const facts = (conn: ReturnType<typeof testProject>) => conn.prepare(
 test('monotonic-baseline-selector: passing A after failures on A and B clears the latest failure even at the same time', async () => {
   folder('game');
   const { conn, blobs } = projectWith([{ cwd: 'game', command: 'exit 3' }]);
-  const triggers = new TriggerEngine({ conn, workflows: () => [workflow('research')], playbooks: {
+  const triggers = new TriggerEngine({ conn, readBlob: () => '', workflows: () => [workflow('research')], playbooks: {
     runTriggered: () => { throw new Error('A check must only enqueue the trigger'); },
   } });
   const { triggerId } = triggers.save({ eventKind: 'baseline_failed', workflowSlug: 'research', objective: 'Investigate' });

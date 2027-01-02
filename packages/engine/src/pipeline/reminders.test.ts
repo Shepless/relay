@@ -365,7 +365,7 @@ test('EngineSession merges reminders.nextScheduleAt into sync.triggers on startu
   seedPrimaryLead(conn, LEAD, { state: 'open' });
   const sent: EngineToServer[] = [];
   const clock = testClock(T0);
-  const triggers = new TriggerEngine({
+  const triggers = new TriggerEngine({ readBlob: () => '',
     conn,
     playbooks: { runTriggered: () => ({ runId: randomUUID() as RunId }) },
     workflows: () => [workflow('research')],

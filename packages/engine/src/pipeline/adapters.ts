@@ -185,10 +185,9 @@ const pairedGone = (): StepResult => ({ outcome: 'failed', summary: missingWorks
 /** A step no machine could take: no route is named, so no model attempt is spent and nothing is ruled. */
 const heldForMachine = (error: NoMachineError): StepResult => ({ outcome: 'failed', summary: error.message, hold: error.hold });
 
-/** The last thing the agent said in `sessionId`, from its newest items. */
+/** The last thing the agent said in `sessionId`, however many tool calls came after it. */
 export function lastWords(reads: ChatReads, sessionId: string): string {
-  const last = (reads.transcript(sessionId, undefined, 20).items ?? []).filter((item) => item.kind === 'assistant_message').at(-1);
-  return last && 'text' in last ? last.text.trim() : '';
+  return reads.lastReply(sessionId).trim();
 }
 
 /** The host as the router sees it, or null until the server has sent both its workflows' catalog and its subscriptions. */
@@ -1337,12 +1336,12 @@ function doneLine(output: StepOutputKind | undefined, builds: boolean, quick: bo
 export const briefOf = (step: Pick<WorkflowStep, 'brief'>): string => (step.brief === undefined ? '' : `\n\nThis step's brief:\n${step.brief}`);
 
 /** What a reviewer is asked: the change against the plan (a quick task's intent), then one verdict. */
-function reviewTask(conn: SqlConnection, context: StepContext, quick: boolean, reviewed: ReviewScope | undefined): string {
+function reviewTask({ conn, blobs }: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepContext, quick: boolean, reviewed: ReviewScope | undefined): string {
   const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
   const against = quick ? "the task's intent above." : `the slice's plan and the milestone's decisions:\n${decisions}`;
   const rulings = quick ? '' : ' and your ruling on each acceptance check in `checks` (checkId, met, reason)';
   const paired = pairedWorkOf(conn, context.sliceId);
-  const talk = paired ? pairingMessages(conn, paired.sessionId) : '';
+  const talk = paired ? pairingMessages(conn, (hash) => blobs.read(hash), paired.sessionId) : '';
   return `Review the change in this folder against ${against}${briefOf(context.step)}${talk ? `\n\n${talk}` : ''}\n\n${reviewContext(conn, context, reviewed)}\n\n`
     + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
     + `with your \`summary\`, each of your \`findings\` (text, file, line, severity, defectClass)${rulings}. `
@@ -1359,7 +1358,7 @@ export function stepTask(
   const brief = briefOf(step);
   // A quick task is its plain intent: it has no milestone decisions, plan tasks or acceptance checks to speak of.
   const quick = readSliceDelivery(conn, context.sliceId)?.intent != null;
-  if (step.step_type === 'review') return reviewTask(conn, context, quick, reviewed);
+  if (step.step_type === 'review') return reviewTask(deps, context, quick, reviewed);
   const done = doneLine(step.output, builds, quick);
   if (step.step_name === REPLAN) {
     return `This slice's work in this folder failed and its repairs ran out. ${lastFailure(deps, context.runId).why}\n\nWork out why, and a better approach. `

@@ -7,6 +7,7 @@ import { costSourceOf, type SqlConnection } from '@relay-v3/storage';
 import { open } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import type { ReadBlob } from '../views/chat-items';
 import { keptIn } from './kept-records';
 import { type Artifact, type PlaybookCard } from './playbook-runner';
 import { keepsRecords, lanesOf, parkedStepName, roundOf, shownAttemptOf, stepStatusOf, type LaneDetail, type PlaybookStepStatus } from './playbook-steps';
@@ -85,7 +86,7 @@ const DISPATCHES = `SELECT sd.run_id AS runId, sd.step_name AS stepName, sd.step
   sd.cost_usd AS costUsd, sd.cost_source AS costSource, sd.created_at AS startedAt, sd.ended_at AS endedAt,
   (SELECT s.id FROM sessions s WHERE s.dispatch_id = sd.id ORDER BY s.created_at DESC LIMIT 1) AS sessionId
   FROM step_dispatches sd WHERE sd.run_id IN (SELECT value FROM json_each(?)) ORDER BY sd.run_id, sd.created_at, sd.attempt`;
-const CARDS = `SELECT item_key AS itemKey, payload_json AS payloadJson FROM items
+const CARDS = `SELECT item_key AS itemKey, payload_json AS payloadJson, (SELECT hash FROM item_blobs WHERE item_id = items.id) AS hash FROM items
   WHERE session_id IN (SELECT value FROM json_each(?1)) AND item_key IN (SELECT value FROM json_each(?2))`;
 
 /** A run's status as a trigger shows it: open is running, whatever its state says, unless it is parked at its gate; null for an ended state no playbook writes. */
@@ -100,12 +101,13 @@ function costOf(dispatches: readonly DispatchRow[]): { costUsd: number; costSour
 }
 
 /** The card a run's chat holds, by run id; read in one statement for every run that had a chat. */
-function cardsOf(conn: SqlConnection, runs: readonly RunRow[]): Map<string, PlaybookCard> {
+function cardsOf(conn: SqlConnection, readBlob: ReadBlob, runs: readonly RunRow[]): Map<string, PlaybookCard> {
   const chats = [...new Set(runs.flatMap((run) => (run.leadSessionId === null ? [] : [run.leadSessionId])))];
   if (chats.length === 0) return new Map();
   const keys = runs.map((run) => playbookCardKey(run.runId));
-  const rows = conn.prepare(CARDS).all(JSON.stringify(chats), JSON.stringify(keys)) as { itemKey: string; payloadJson: string | null }[];
-  return new Map(rows.flatMap(({ itemKey, payloadJson }) => {
+  const rows = conn.prepare(CARDS).all(JSON.stringify(chats), JSON.stringify(keys)) as { itemKey: string; payloadJson: string | null; hash: string | null }[];
+  return new Map(rows.flatMap(({ itemKey, payloadJson: inline, hash }) => {
+    const payloadJson = hash === null ? inline : readBlob(hash);
     if (!payloadJson) return [];
     const card = JSON.parse((JSON.parse(payloadJson) as { text: string }).text) as PlaybookCard;
     return [[itemKey, card] as const];
@@ -170,7 +172,7 @@ function errorOf(state: TriggerRunStatus, own: readonly DispatchRow[], card: Pla
 }
 
 /** Trigger `triggerId`'s newest `limit` (1–20) runs, newest first; their report previews read only when `recordsDir` is given. */
-export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId, limit: number, recordsDir: string | undefined): Promise<TriggerRunItem[]> {
+export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId, limit: number, recordsDir: string | undefined, readBlob: ReadBlob): Promise<TriggerRunItem[]> {
   if (!Number.isInteger(limit) || limit < 1 || limit > TRIGGER_RUNS_MAX) throw new Error(`limit must be a whole number from 1 to ${TRIGGER_RUNS_MAX}`);
   const trigger = conn.prepare(TRIGGER).get(triggerId) as { lastReadAt: number | null } | undefined;
   if (!trigger) throw new Error(`No trigger ${triggerId}`);
@@ -183,7 +185,7 @@ export async function readTriggerRuns(conn: SqlConnection, triggerId: TriggerId,
     if (own) own.push(each);
     else byRun.set(each.runId, [each]);
   }
-  const cards = cardsOf(conn, runs);
+  const cards = cardsOf(conn, readBlob, runs);
   return Promise.all(runs.map(async (run) => {
     const own = byRun.get(run.runId) ?? [];
     const card = cards.get(playbookCardKey(run.runId));

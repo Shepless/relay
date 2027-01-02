@@ -514,7 +514,7 @@ export class ChatQueue {
     const messages = promptOf(this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[], this.readBlob, omit);
     const row = this.conn.prepare(TURN_CHAT).get(turnId) as { sessionId: string } | undefined;
     // Lead is told of the runs the owner started since its last turn, as it reads the message that may follow up on them.
-    const runs = row === undefined ? '' : ownerPlaybookNote(this.conn, row.sessionId, turnId);
+    const runs = row === undefined ? '' : ownerPlaybookNote(this.conn, this.readBlob, row.sessionId, turnId);
     return [messages, runs].filter(Boolean).join('\n\n');
   }
 

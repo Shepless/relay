@@ -36,7 +36,7 @@ function engine({ beforeStart, open = openProjectDatabase }: { open?: typeof ope
   });
   const sent: EngineToServer[] = [];
   const playbooks = openRuns(conn, T0);
-  const triggers = new TriggerEngine({
+  const triggers = new TriggerEngine({ readBlob: () => '',
     conn, playbooks, workflows: () => [workflow('research')], now: () => T0,
     every: () => () => undefined,
   });

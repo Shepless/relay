@@ -408,7 +408,7 @@ export async function runRoutingChild(root: string, at: number, boundary: Bounda
     case 'after ACK': {
       const { store } = openGlobalStore(join(root, 'global.db'), now);
       const page = store.pendingHandoffs.claimPreviews()!;
-      new TriggerEngine({ conn, workflows: () => [workflow('research')], playbooks: openRuns(conn, at), now });
+      new TriggerEngine({ conn, readBlob: () => '', workflows: () => [workflow('research')], playbooks: openRuns(conn, at), now });
       const session = new EngineSession({ conn, blobs, now, version: '3.0.0', onClosed: () => undefined, send(message) {
         if (message.type !== 'handoff.previewsAck') return;
         if (message.through !== page.failures.at(-1)!.sequence || page.attempt !== (boundary === 'before ACK' ? 1 : 2)) {

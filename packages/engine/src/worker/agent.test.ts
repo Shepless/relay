@@ -145,6 +145,28 @@ test('refuses to start a tool whose input outgrew the bound while the way to its
   expect(spawn).not.toHaveBeenCalled();
 });
 
+test('ends the turn when a line to the started tool outgrows the bound, passing on no part of it', async () => {
+  const jobId = '44444444-4444-4444-8444-444444444447' as JobId;
+  const written: string[] = [];
+  let started = (): void => undefined;
+  const ready = new Promise<void>((done) => { started = done; });
+  const turn = createWorkerAgents({
+    mcpCommand: ['worker-mcp'], lapsed: async () => capabilities,
+    spawn: (_command, _args, cwd, env, budget) => {
+      const child = spawnRunner(process.execPath, [AGENT], cwd, env, budget);
+      vi.spyOn(child.stdin, 'write').mockImplementation((chunk: unknown) => written.push(String(chunk)) > 0);
+      queueMicrotask(started);
+      return child;
+    },
+  }).turn({ jobId, runner: 'claude', send: vi.fn() });
+  const outcome = turn.run(root, new AbortController().signal);
+  await ready;
+  turn.receive({ type: 'job.input', jobId, chunk: 'x'.repeat(16 * 1024 * 1024 + 1) });
+  turn.receive({ type: 'job.input', jobId, chunk: 'the tail of it\n' });
+  expect(await outcome).toMatchObject({ status: 'failed', error: expect.stringContaining('longer than') });
+  expect(written).toEqual([]);
+});
+
 test('commands the tool runs see the project\'s tools, its pinned node included, while the tool itself starts on the machine\'s own node', async () => {
   const tools = join(root, 'project-tools');
   const machine = join(root, 'machine-tools');

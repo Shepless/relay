@@ -177,6 +177,10 @@ const LANE_ATTEMPTS = `SELECT sd.step_name AS stepName, sd.outcome, sd.ended_at 
   FROM step_dispatches sd WHERE sd.run_id = ? ORDER BY sd.created_at, sd.attempt`;
 const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key = ?';
 
+/** `objective` with what a trigger's event adds, kept whole: the limit is on what someone wrote. */
+const withContext = (objective: string, trigger: { readonly context?: string | undefined } | undefined): string =>
+  (trigger?.context ? `${objective}\n\n${trigger.context}` : objective);
+
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
 const bytes = (text: string): number => Buffer.byteLength(text);
@@ -327,11 +331,11 @@ export class PlaybookRunner {
    * Lead chat when one is open (else in no chat). `onInserted` runs inside the transaction that adds the run, so what it
    * writes commits with the run, and what it throws leaves neither.
    */
-  runTriggered({ slug, objective, triggerId, onInserted }: {
-    slug: string; objective: string; triggerId: TriggerId; onInserted: (runId: RunId, at: number) => void;
+  runTriggered({ slug, objective, context, triggerId, onInserted }: {
+    slug: string; objective: string; context?: string; triggerId: TriggerId; onInserted: (runId: RunId, at: number) => void;
   }): { runId: RunId } {
     const chatOf = (): string | null => (this.conn.prepare(LEAD_CHAT).get() as { id: string } | undefined)?.id ?? null;
-    return this.launch(slug, objective, 'trigger', chatOf, { triggerId, onInserted });
+    return this.launch(slug, objective, 'trigger', chatOf, { triggerId, context, onInserted });
   }
 
   /**
@@ -341,11 +345,12 @@ export class PlaybookRunner {
    */
   private launch(
     slug: string, objective: string, initiatedBy: Starter, chatOf: () => string | null,
-    trigger?: { readonly triggerId: TriggerId; readonly onInserted: (runId: RunId, at: number) => void },
+    trigger?: { readonly triggerId: TriggerId; readonly context?: string | undefined; readonly onInserted: (runId: RunId, at: number) => void },
     override?: StepSlotConfig,
   ): { runId: RunId } {
     if (this.closed) throw new Error('The engine is draining: nothing new is started');
     if (objective.length > OBJECTIVE_MAX_CHARS) throw new Error(`objective must be at most ${OBJECTIVE_MAX_CHARS} characters`);
+    const full = withContext(objective, trigger);
     const snapshots = this.options.snapshots();
     const saved = snapshots.workflows?.workflows.find((each) => each.slug === slug);
     if (!saved) throw new Error(`This project has no workflow "${slug}"`);
@@ -358,10 +363,10 @@ export class PlaybookRunner {
     const at = this.now();
     const insert = () => {
       const sessionId = chatOf();
-      this.conn.prepare(ADD_RUN).run(runId, sessionId, trigger?.triggerId ?? null, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
+      this.conn.prepare(ADD_RUN).run(runId, sessionId, trigger?.triggerId ?? null, full, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
       trigger?.onInserted(runId, at);
       this.conn.changed('runs', runId);
-      this.saveCard({ ...this.freshCard({ runId, objective, playbook }), ...(trigger && { triggerId: trigger.triggerId }) }, at);
+      this.saveCard({ ...this.freshCard({ runId, objective: full, playbook }), ...(trigger && { triggerId: trigger.triggerId }) }, at);
     };
     if (trigger && this.conn.db.isTransaction) {
       // The dispatcher owns settlement. advance reloads the run, so rollback leaves nothing to drive.

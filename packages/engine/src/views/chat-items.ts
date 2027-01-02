@@ -479,16 +479,22 @@ export function compactPrompt(summary: string, mode: 'native' | 'handoff', instr
 const HANDOFF_MESSAGES = 20;
 const HANDOFF_BYTES = 8 * 1024;
 const HANDOFF_HEADER = 'This conversation carries on from an earlier session. The latest of it:\n\n';
-const RECENT_MESSAGES = `SELECT i.ordinal AS ordinal, i.turn_id AS turnId, t.state AS turnState, i.kind AS kind, i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
+/** Room kept within HANDOFF_BYTES for the line that says what was left out. */
+const HANDOFF_NOTE_BYTES = 200;
+const HANDED_ON = `FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
   LEFT JOIN turns AS t ON t.id = i.turn_id
   WHERE i.session_id = ?1 AND i.hidden = 0 AND i.kind IN ('user_message', 'assistant_message', 'agent_message_chunk') AND i.turn_id IS NOT ?2
-    AND (i.turn_id IS NULL OR i.turn_id IS NOT (SELECT supersedes_turn_id FROM turns WHERE id = ?2)) AND t.state IS NOT 'queued'
+    AND (i.turn_id IS NULL OR i.turn_id IS NOT (SELECT supersedes_turn_id FROM turns WHERE id = ?2)) AND t.state IS NOT 'queued'`;
+const RECENT_MESSAGES = `SELECT i.ordinal AS ordinal, i.turn_id AS turnId, t.state AS turnState, i.kind AS kind, i.payload_json AS payload, b.hash AS hash ${HANDED_ON}
   ORDER BY i.ordinal DESC LIMIT ${HANDOFF_MESSAGES}`;
+/** Every message with something to say; one kept in `blobs/` has no inline payload, and is long. */
+const MESSAGE_COUNT = `SELECT count(*) AS n ${HANDED_ON}
+  AND (i.payload_json IS NULL OR trim(coalesce(json_extract(i.payload_json, '$.text'), ''), char(9, 10, 13, 32)) <> '')`;
 
 /**
  * A runner starting a chat afresh (another AI tool, or a compaction) is told the conversation so far: its latest visible
  * messages (but turn `exceptTurn`'s, the one it is about to run, and the one that turn replaces), oldest first, the newest kept first, within
- * HANDOFF_BYTES. Empty when the chat has none.
+ * HANDOFF_BYTES. Says how many of how many it shows when any is left out or cut short. Empty when the chat has none.
  */
 export function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null): string {
   return summarise(conn, readBlob, sessionId, exceptTurn, false).text;
@@ -500,27 +506,39 @@ export function handoffSummaryWithMeta(conn: Pick<SqlConnection, 'prepare'>, rea
 }
 
 /** `countTurns` false skips finding where the session began, for a caller that only reads the text (`carriedTurns` is then 0). */
-function summarise(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null, countTurns: boolean): { text: string; carriedTurns: number } {
+/** The hand-over's messages under its header, saying first what was left out; '' with none. Only a chat's own later session can read on with `chat_history`: a side question's would read itself. */
+function handedOn(lines: readonly string[], total: number, cut: boolean, ownChat: boolean): string {
+  if (lines.length === 0) return '';
+  const rest = ownChat ? ' Read the rest with the `chat_history` tool, passing `before` to page back.' : '';
+  const note = cut || lines.length < total ? `(showing ${lines.length} of ${total} messages${cut ? ', some cut short' : ''}.${rest})\n\n` : '';
+  return `${HANDOFF_HEADER}${note}${lines.join('\n\n')}`;
+}
+
+function summarise(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null, ownChat: boolean): { text: string; carriedTurns: number } {
   const rows = conn.prepare(RECENT_MESSAGES).all(sessionId, exceptTurn) as unknown as { ordinal: number; turnId: number | null; turnState: string | null; kind: string; payload: string | null; hash: string | null }[];
   // Not counting: no ordinal is past +∞, so no turn is counted and the epoch seek is skipped.
-  const since = countTurns ? epochStart(conn, sessionId) : Number.POSITIVE_INFINITY;
+  const since = ownChat ? epochStart(conn, sessionId) : Number.POSITIVE_INFINITY;
   const lines: string[] = [];
   const turns = new Set<number>();
-  let budget = HANDOFF_BYTES - Buffer.byteLength(HANDOFF_HEADER, 'utf8');
+  let budget = HANDOFF_BYTES - HANDOFF_NOTE_BYTES - Buffer.byteLength(HANDOFF_HEADER, 'utf8');
+  let cut = false;
   for (const row of rows) {
     const stored = row.hash === null ? row.payload : readBlob(row.hash);
     const who = row.kind !== 'user_message' ? 'You' : payloadOf(stored).source === 'system' ? 'Relay' : 'Owner';
     const said = messageOf(stored).text.trim();
     if (said === '') continue;
-    const line = clip(`${who}: ${said}`, budget);
+    const whole = `${who}: ${said}`;
+    const line = clip(whole, budget);
+    cut ||= line !== whole;
     lines.unshift(line);
     // A failed or stopped turn, or one an earlier session already left, is not one the dropped count was taken from.
     if (row.turnId !== null && row.turnState === 'done' && row.ordinal > since) turns.add(row.turnId);
     budget -= Buffer.byteLength(line, 'utf8') + 2;
     if (budget < 4) break; // room for no more than the mark of a cut
   }
-  const said = lines.length === 0 ? '' : `${HANDOFF_HEADER}${lines.join('\n\n')}`;
-  return { text: [said, ownerPlaybookNote(conn, sessionId, null)].filter(Boolean).join('\n\n'), carriedTurns: turns.size };
+  const total = (conn.prepare(MESSAGE_COUNT).get(sessionId, exceptTurn) as { n: number }).n;
+  const said = handedOn(lines, total, cut, ownChat);
+  return { text: [said, ownerPlaybookNote(conn, readBlob, sessionId, null)].filter(Boolean).join('\n\n'), carriedTurns: turns.size };
 }
 
 /** The tokens the chat held before turn `?2`: its latest earlier finished turn's measured context, else what that turn used. */
@@ -596,7 +614,8 @@ const PLAYBOOK_OBJECTIVE_BYTES = 200;
 // A run's card is one `notice` keyed `<kind>:<runId>` (`;` is the character after `:`, so the range seeks the index), rewritten as
 // the run goes, so `updated_at` says when it last changed. `?2` is the turn about to run: only cards changed since the chat's
 // previous started turn began (its prompt was read then, however the turn ended: a failed or interrupted one has been told too).
-const cardsSince = (kind: 'playbook' | 'abtest'): string => `SELECT payload_json AS payload FROM items WHERE session_id = ?1 AND item_key >= '${kind}:' AND item_key < '${kind};'
+const cardsSince = (kind: 'playbook' | 'abtest'): string => `SELECT payload_json AS payload, (SELECT hash FROM item_blobs WHERE item_id = items.id) AS hash FROM items
+  WHERE session_id = ?1 AND item_key >= '${kind}:' AND item_key < '${kind};'
   AND updated_at > coalesce((SELECT p.started_at FROM turns AS p WHERE p.session_id = ?1 AND p.started_at IS NOT NULL
     AND p.ordinal < (SELECT ordinal FROM turns WHERE id = ?2) ORDER BY p.ordinal DESC LIMIT 1), -1)
   ORDER BY ordinal DESC LIMIT ${RUN_CARDS}`;
@@ -604,10 +623,11 @@ const PLAYBOOK_CARDS_SINCE = cardsSince('playbook');
 const ABTEST_CARDS_SINCE = cardsSince('abtest');
 
 /** The owner-started runs among the cards `sql` reads, newest first, each as one line `describe` writes. */
-function ownerRunLines(conn: Pick<SqlConnection, 'prepare'>, sql: string, sessionId: string, turnId: number | null, describe: (card: Record<string, unknown>) => string): string[] {
-  const rows = conn.prepare(sql).all(sessionId, turnId) as unknown as { payload: string | null }[];
-  return rows.flatMap(({ payload }) => {
-    const card = payload === null ? {} : payloadOf(payloadOf(payload).text as string | null);
+function ownerRunLines(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sql: string, sessionId: string, turnId: number | null, describe: (card: Record<string, unknown>) => string): string[] {
+  const rows = conn.prepare(sql).all(sessionId, turnId) as unknown as { payload: string | null; hash: string | null }[];
+  return rows.flatMap(({ payload, hash }) => {
+    const raw = hash === null ? payload : readBlob(hash);
+    const card = raw === null ? {} : payloadOf(payloadOf(raw).text as string | null);
     return card.initiatedBy === 'owner' ? [describe(card)] : [];
   }).slice(0, OWNER_RUNS_NOTED);
 }
@@ -626,9 +646,9 @@ const abTestLine = (card: Record<string, unknown>): string => {
  * The playbook runs and A/B tests the owner started from the composer in chat `sessionId`, changed since its previous started
  * turn began (all of them when `turnId` is null), so Lead never starts one the owner already has going. Empty when there is none.
  */
-export function ownerPlaybookNote(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, turnId: number | null): string {
-  const playbooks = ownerRunLines(conn, PLAYBOOK_CARDS_SINCE, sessionId, turnId, playbookLine);
-  const abTests = ownerRunLines(conn, ABTEST_CARDS_SINCE, sessionId, turnId, abTestLine);
+export function ownerPlaybookNote(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, turnId: number | null): string {
+  const playbooks = ownerRunLines(conn, readBlob, PLAYBOOK_CARDS_SINCE, sessionId, turnId, playbookLine);
+  const abTests = ownerRunLines(conn, readBlob, ABTEST_CARDS_SINCE, sessionId, turnId, abTestLine);
   return [
     playbooks.length === 0 ? '' : `The owner started these playbook runs from the composer; do not start a duplicate:\n${playbooks.join('\n')}`,
     abTests.length === 0 ? '' : `The owner started these A/B tests from the composer; do not start a duplicate:\n${abTests.join('\n')}`,

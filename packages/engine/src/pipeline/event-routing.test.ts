@@ -86,7 +86,7 @@ async function decisions({ conn, clock, repo, root, blobs, host }: Stores, kinds
 }
 
 function triggers({ conn, clock }: Stores) {
-  return new TriggerEngine({ conn, workflows: () => [workflow('research')], playbooks: openRuns(conn, clock.now()), now: clock.now });
+  return new TriggerEngine({ conn, readBlob: () => '', workflows: () => [workflow('research')], playbooks: openRuns(conn, clock.now()), now: clock.now });
 }
 
 test('a preview committed before the first hint survives both sides of ACK and starts exactly one run', async ctx => {

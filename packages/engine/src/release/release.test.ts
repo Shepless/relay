@@ -51,7 +51,7 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
   const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
   if (releaseId === null) throw new Error('the milestone should be ready to release');
   const published: string[] = [];
-  const triggers = new TriggerEngine({ conn, workflows: () => [workflow('research')], playbooks: openRuns(conn, 2_000_000) });
+  const triggers = new TriggerEngine({ conn, readBlob: () => '', workflows: () => [workflow('research')], playbooks: openRuns(conn, 2_000_000) });
   conn.db.exec(`INSERT INTO workflow_triggers (id, workflow_slug, objective, event_kind, created_at, updated_at)
     VALUES ('t', 'research', 'Review', 'release_shipped', 1, 1)`);
   const { root, repo, cleanup } = tempRepo();
