@@ -45,8 +45,8 @@ test('a failed read says why and Retry reads it again', async () => {
   const call = vi.fn().mockRejectedValueOnce(new Error('blob missing')).mockResolvedValueOnce({ dispatchId: DISPATCH, kind: null, tokens: 0, text: 'OK', fromStep: null });
   mount(<StepHandoffPill projectId="p1" dispatchId={DISPATCH} handoff={HANDOFF} />, call);
   await act(async () => pill().click());
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('blob missing');
-  await act(async () => (Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Retry') as HTMLButtonElement).click());
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load the handoff');
+  await act(async () => (Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Try again') as HTMLButtonElement).click());
   expect(call).toHaveBeenCalledTimes(2);
 });
 test('a pill moved to another dispatch starts folded and unread, and drops the old dispatch\'s late answer', async () => {

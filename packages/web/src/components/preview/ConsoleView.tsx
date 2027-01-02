@@ -85,9 +85,8 @@ export function ConsoleView({ projectId, onSent, phone, canWrite, context }: Con
         })}
       </div>
       {log.ended !== null && (
-        <div role="alert" className="small flex shrink-0 items-center justify-between gap-2 border-t border-border px-4 py-2 text-destructive">
-          <span className="min-w-0">{log.ended}</span>
-          <Button size="sm" icon="rotate-cw" onClick={reconnect}>Reconnect</Button>
+        <div className="shrink-0 border-t border-border px-4 py-2">
+          <OwnerSurface variant="inline" prefix="Log stream stopped" failure={log.ended} onRetry={reconnect} />
         </div>
       )}
       {canWrite && !docked ? <StdinBar projectId={projectId} /> : null}

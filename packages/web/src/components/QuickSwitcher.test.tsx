@@ -6,6 +6,7 @@ import { App } from '../App';
 import { navigate, parseHash, projectHref } from '../layouts/nav';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { useTransport } from '../transport/react';
+import { RpcFailure } from '../transport/rpc';
 import { useLeadThread } from './lead-chat-state';
 import { QuickSwitcher } from './QuickSwitcher';
 import { buildQuickSwitcherItems, filterQuickSwitcherItems } from './quick-switcher-items';
@@ -96,6 +97,13 @@ test('offline the switcher keeps project navigation but omits host settings and 
   const list = document.querySelector('[role="listbox"]')!;
   expect(list.textContent).toContain('Alpha');
   expect(list.textContent).not.toMatch(/System settings|Update to/);
+  act(() => root.unmount());
+});
+test('a failed project list says so on the shared message surface', () => {
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  const failure = new RpcFailure('failed', 'socket closed');
+  act(() => root.render(<QuickSwitcher offline={false} open onOpenChange={() => undefined} projects={[]} unreadProjects={{ status: 'error', message: failure.message, failure }} location={HOME} updateTo={null} />));
+  expect(document.querySelector('[data-slot="owner-surface"][role="alert"]')?.textContent).toContain('Couldn’t load projects');
   act(() => root.unmount());
 });
 test('Cmd/Ctrl+K toggles, and never opens over another dialog', () => {

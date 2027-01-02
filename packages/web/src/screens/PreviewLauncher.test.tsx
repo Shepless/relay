@@ -149,6 +149,7 @@ test('while offline the last known status is kept and every control is off', () 
   app.projects('up');
   app.show('up', status('running'));
   expect(text()).toContain('Offline');
+  expect(document.querySelector('[data-slot="owner-surface"][data-code="problem.relay_unreachable"]')?.textContent).toContain('Showing what was running');
   expect(card('up').textContent).toContain('Was running');
   expect(button('Stop up').disabled).toBe(true);
   expect(button('Open up preview').disabled).toBe(true);

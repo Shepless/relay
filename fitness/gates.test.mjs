@@ -349,6 +349,17 @@ test('web error text must reach OwnerSurface before display', () => {
   }
 });
 
+test('a hand-written alert is refused outside the listed field hints', () => {
+  const src = 'packages/web/src/';
+  const banner = '<p role="alert">Could not load</p>';
+  const forms = [banner, "<p role={'alert'}>x</p>", "<p role={failed ? 'alert' : 'status'}>x</p>"];
+  for (const jsx of forms) assert.deepEqual(boundaryViolations(src + 'components/LeadTerminal.tsx', jsx), ['1:web-raw-alert'], jsx);
+  assert.deepEqual(boundaryViolations(src + 'components/LeadTerminal.tsx', '<p role="status">x</p>'), []);
+  assert.deepEqual(boundaryViolations(src + 'components/preview/ConsoleView.tsx', banner), []);
+  assert.deepEqual(boundaryViolations(src + 'components/preview/ConsoleView.tsx', `<>\n${banner}\n${banner}\n</>`), ['3:web-raw-alert']);
+  assert.deepEqual(boundaryViolations(src + 'components/LeadTerminal.test.tsx', banner), []);
+});
+
 test('only structured surfaces may be forwarded as an error, however the controller worded the string', () => {
   const rel = 'packages/web/src/components/__surface-gate-fixture__.tsx';
   const file = join(ROOT, rel);

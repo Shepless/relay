@@ -57,7 +57,7 @@ test('a long brief is read once when opened, retried after a failure, kept while
 
   await press('View handover');
   expect(host.querySelector('[role="alert"]')).not.toBeNull();
-  await press('Retry');
+  await press('Try again');
   expect(host.textContent).toContain('Active slices · 2');
   expect(host.textContent).toContain('Recent decisions · 2');
   expect(host.textContent).toContain('<img src=x onerror=alert(1)>');

@@ -28,7 +28,7 @@ test('a summary kept in a blob is read once on first open, shows its preview mea
   expect(host.querySelector('[role="status"]')).not.toBeNull();
   await act(async () => settle.reject(new Error('gone')));
   expect(host.querySelector('[role="alert"]')).not.toBeNull();
-  act(() => Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Retry')!.click());
+  act(() => Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Try again')!.click());
   expect(load).toHaveBeenCalledTimes(2);
   await act(async () => settle.resolve('the whole summary'));
   open(); // fold

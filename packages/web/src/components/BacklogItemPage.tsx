@@ -1,9 +1,8 @@
 // The backlog item a ticket badge opens: read once through `work.get` (`read`) from whichever source the item lives in,
 // with Back to Work. A source's refusal (offline, signed out, gone) is shown as said, never as a blank page.
-import { ticketLabel, type Detail, type Fault, type Key } from '@relay-v3/contract';
+import { ticketLabel, type Detail, type Key } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
-import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Badge } from './relay/Badge';
@@ -11,13 +10,15 @@ import { IconButton } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Text } from './relay/Layout';
 import { DrillPage } from './relay/Mobile';
-import { EmptyState } from './relay/Panel';
 import { PageHeader } from './relay/Shell';
 import { Page } from './relay/Templates';
+import { OwnerSurface } from './relay/OwnerSurface';
+import type { RenderedSurface } from '@relay-v3/contract';
+import { describeSurface, ownProblem } from '../transport/error';
 
 const PROGRESS: Record<Detail['row']['progress'], string> = { not_started: 'Not started', in_progress: 'In progress', done: 'Done' };
 
-type Read = { readonly detail: Detail } | { readonly fault: Pick<Fault, 'message'> } | null;
+type Read = { readonly detail: Detail } | { readonly surface: RenderedSurface } | null;
 
 function useBacklogItem(projectId: string, key: Key): Read {
   const socket = useTransport();
@@ -27,8 +28,8 @@ function useBacklogItem(projectId: string, key: Key): Read {
     let current = true;
     const of = { source, namespace, remoteId };
     socket.call('work.get', { op: 'read', key: of }, projectId).then(
-      (answer) => current && setRead({ of, value: answer.op === 'read' ? { detail: answer.detail } : { fault: answer.op === 'fault' ? answer.fault : { message: 'That backlog item could not be read.' } } }),
-      (failure: unknown) => current && setRead({ of, value: { fault: { message: messageOf(failure) } } }),
+      (answer) => current && setRead({ of, value: answer.op === 'read' ? { detail: answer.detail } : { surface: describeSurface(ownProblem(answer.op === 'fault' ? answer.fault.message : 'That backlog item could not be read.')) } }),
+      (failure: unknown) => current && setRead({ of, value: { surface: describeSurface(failure) } }),
     );
     return () => void (current = false);
   }, [socket, projectId, source, namespace, remoteId]);
@@ -61,8 +62,8 @@ export function BacklogItemPage({ projectId, itemKey }: { readonly projectId: st
     <ItemFrame projectId={projectId} label={label} meta={detail === null ? null : <Badge variant="outline">{PROGRESS[detail.row.progress]}</Badge>}>
       {read === null ? (
         <div role="status" aria-label="Loading backlog item" aria-busy="true" className="flex flex-col gap-3"><Skeleton className="shimmer h-6 w-2/3" /><Skeleton className="shimmer h-4 w-full" /><Skeleton className="shimmer h-4 w-5/6" /></div>
-      ) : 'fault' in read ? (
-        <div role="alert"><EmptyState size="panel" tone="error" title="Couldn't open this backlog item" description={read.fault.message} /></div>
+      ) : 'surface' in read ? (
+        <OwnerSurface prefix="Couldn’t open this backlog item" surface={read.surface} />
       ) : (
         <article aria-label={`Backlog item ${label}`} className="flex min-w-0 flex-col gap-3">
           <Text as="h2" variant="title" className="wrap-anywhere">{read.detail.row.title}</Text>

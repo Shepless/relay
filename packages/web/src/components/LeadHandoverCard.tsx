@@ -7,6 +7,7 @@ import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
+import { OwnerSurface } from './relay/OwnerSurface';
 
 /** A handover brief as a chat names it: where it came from, and how to read its carried text. */
 export interface HandoverReference {
@@ -26,7 +27,7 @@ const SOURCES: Readonly<Record<HandoverReference['sourceMode'], string>> = {
 
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-type Carried = { readonly state: 'idle' | 'loading' | 'failed' } | { readonly state: 'ready'; readonly text: string };
+type Carried = { readonly state: 'idle' | 'loading' } | { readonly state: 'failed'; readonly failure: unknown } | { readonly state: 'ready'; readonly text: string };
 
 /** The carried text, taken from the item or read once: kept here, so it stays when the feed pages that item away. */
 function useCarriedText({ text, load }: HandoverReference) {
@@ -37,7 +38,7 @@ function useCarriedText({ text, load }: HandoverReference) {
     load().then(
       (read) => keep({ state: 'ready', text: read }),
       // the item may have brought the text meanwhile
-      () => keep((now) => (now.state === 'ready' ? now : { state: 'failed' })),
+      (failure: unknown) => keep((now) => (now.state === 'ready' ? now : { state: 'failed', failure })),
     );
   };
   return { carried, read };
@@ -90,10 +91,9 @@ function CardBody({ carried, brief, onRetry }: { readonly carried: Carried; read
   if (carried.state === 'ready') return <CarriedBrief text={carried.text} brief={brief} />;
   if (carried.state === 'failed') {
     return (
-      <p role="alert" className="caption flex flex-wrap items-center gap-2 p-4 text-destructive">
-        The handover could not be loaded.
-        <Button size="sm" variant="ghost" onClick={onRetry}>Retry</Button>
-      </p>
+      <div className="p-3">
+        <OwnerSurface variant="inline" prefix="The handover could not be loaded" failure={carried.failure} onRetry={onRetry} />
+      </div>
     );
   }
   return (

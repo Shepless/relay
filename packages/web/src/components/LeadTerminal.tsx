@@ -1,4 +1,3 @@
-import { messageOf } from '../transport/error';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -9,6 +8,9 @@ import type { RelaySocket } from '../transport/ws';
 import { IconButton } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { StatusDot } from './relay/Status';
+import { OwnerSurface } from './relay/OwnerSurface';
+import { renderSurface, type RenderedSurface } from '@relay-v3/contract';
+import { describeSurface } from '../transport/error';
 
 function theme() {
   const style = getComputedStyle(document.documentElement);
@@ -25,7 +27,7 @@ const tones = { Connecting: 'queued', Running: 'completed', Stopped: 'planned', 
 
 interface Display {
   status(value: Status): void;
-  error(value: string): void;
+  error(value: RenderedSurface | null): void;
   directory(value: string): void;
 }
 
@@ -61,7 +63,7 @@ function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, d
   let focusOnReady = true;
   let feed: TerminalFeed | undefined;
   const report = (error: unknown) => {
-    if (!disposed) display.error(messageOf(error));
+    if (!disposed) display.error(describeSurface(error));
   };
   const size = () => ({ cols: term.cols, rows: term.rows });
   // An existing PTY ignores open dimensions, so also sync on attachment.
@@ -92,12 +94,12 @@ function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, d
     enableInput(false);
   }
 
-  function disconnect(reason: string) {
+  function disconnect(reason: unknown) {
     if (disposed) return;
     attached = false;
     unfollow();
     display.status('Disconnected');
-    display.error(reason);
+    display.error(describeSurface(reason));
   }
 
   function syncInput(current: TerminalFeed) {
@@ -147,7 +149,7 @@ function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, d
           try {
             write(current, base64, snapshot);
           } catch (error) {
-            disconnect(messageOf(error));
+            disconnect(error);
             return;
           }
         }
@@ -170,12 +172,12 @@ function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, d
     unfollow();
     focusOnReady = true;
     display.status('Connecting');
-    display.error('');
+    display.error(null);
     void socket.call(method, size(), projectId).then(() => {
       if (disposed) return;
       attached = true;
       syncVisibility();
-    }).catch(error => disconnect(messageOf(error)));
+    }).catch(disconnect);
   }
   document.addEventListener('visibilitychange', syncVisibility);
   connect('terminal.open');
@@ -211,7 +213,7 @@ export default function LeadTerminal({ projectId }: { projectId: string }) {
   const host = useRef<HTMLDivElement>(null);
   const shell = useRef<ReturnType<typeof mountShell> | null>(null);
   const [status, setStatus] = useState<Status>('Connecting');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<RenderedSurface | null>(null);
   const [directory, setDirectory] = useState('');
   useEffect(() => {
     if (!online || !host.current) return;
@@ -227,7 +229,7 @@ export default function LeadTerminal({ projectId }: { projectId: string }) {
   const path = directory || project?.path;
   const connecting = state === 'Connecting';
   const controlsDisabled = !online || connecting;
-  const problem = online ? error : 'Disconnected';
+  const problem = online ? error : renderSurface({ code: 'problem.relay_unreachable' });
   return (
     <section aria-label="Terminal" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background tabular-nums">
       <div className="flex items-center gap-1.5 pb-1 text-xs text-muted-foreground">
@@ -239,7 +241,7 @@ export default function LeadTerminal({ projectId }: { projectId: string }) {
         <IconButton variant="toolbar" size="sm" icon="refresh-cw" label="Restart" disabled={controlsDisabled} onClick={() => shell.current?.restart()} />
       </div>
       {connecting && <Skeleton className="h-4 w-1/2" />}
-      {problem && <p role="alert" className="break-words text-xs text-destructive">{problem}</p>}
+      {problem && <OwnerSurface variant="inline" className="mb-1" surface={problem} />}
       <div ref={host} className="min-h-0 flex-1 overflow-hidden [&_textarea]:text-base" />
     </section>
   );

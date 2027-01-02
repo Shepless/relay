@@ -5,11 +5,11 @@ import type { ModelSwitchItem } from './chat-exchanges';
 import { AttachmentLine } from './RecordAttachments';
 import { CopyButton } from './CodeBlock';
 import { compactTokens } from './format-tokens';
-import { Button } from './relay/Button';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Icon, Spinner } from './relay/Icon';
 import { formatModelName } from './relay/StepRunner';
+import { OwnerSurface } from './relay/OwnerSurface';
 
 /** The live pill of a compaction under way, on the hairline. */
 const PILL = 'inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/5 px-3 py-1 text-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-150';
@@ -64,7 +64,7 @@ const plural = (count: number, noun: string): string => `${count} ${noun}${count
  * The summary text: inline when the row carried it whole (`ready` from the start), else read from the blob on first
  * open (`idle` until then) and kept here, above the folding panel, so a fold and unfold never reads it again.
  */
-type Summary = { readonly state: 'idle' } | { readonly state: 'loading' } | { readonly state: 'failed' } | { readonly state: 'ready'; readonly text: string };
+type Summary = { readonly state: 'idle' } | { readonly state: 'loading' } | { readonly state: 'failed'; readonly failure: unknown } | { readonly state: 'ready'; readonly text: string };
 
 const initialSummary = (handoff: Handoff | undefined): Summary =>
   handoff?.handoffBlobHash === undefined ? { state: 'ready', text: handoff?.carriedSummary ?? '' } : { state: 'idle' };
@@ -85,7 +85,7 @@ function useCarriedSummary(item: ModelSwitchItem, handoff: Handoff | undefined, 
     settle(readKey, { state: 'loading' });
     loadItemBlob(item.id).then(
       (text) => settle(readKey, { state: 'ready', text }),
-      () => settle(readKey, { state: 'failed' }),
+      (failure: unknown) => settle(readKey, { state: 'failed', failure }),
     );
   };
   return { summary, read };
@@ -114,10 +114,7 @@ function CarriedOver({ handoff, summary, onRetry, openRecord }: { readonly hando
       {full !== '' && <p className="small max-h-64 overflow-y-auto break-words whitespace-pre-wrap text-foreground">{full}</p>}
       {summary.state === 'loading' && <p role="status" className="caption text-muted-foreground">Loading the full summary</p>}
       {summary.state === 'failed' && (
-        <p role="alert" className="caption flex flex-wrap items-center gap-2 text-destructive">
-          The full summary could not be loaded.
-          <Button size="sm" variant="ghost" onClick={onRetry}>Retry</Button>
-        </p>
+        <OwnerSurface variant="inline" prefix="The full summary could not be loaded" failure={summary.failure} onRetry={onRetry} />
       )}
       {handoff.attachedDocs.length > 0 && <CarriedDocs docs={handoff.attachedDocs} openRecord={openRecord} />}
       {full !== '' && (

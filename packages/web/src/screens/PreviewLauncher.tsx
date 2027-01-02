@@ -1,10 +1,8 @@
 import { OwnerSurface } from '../components/relay/OwnerSurface';
-import { projectDisplayName } from '@relay-v3/contract';
+import { projectDisplayName, renderSurface } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LAUNCHER_GRID, LauncherCard, LauncherCardSkeleton, LauncherColumn, LinkButton } from '../components/preview/LauncherCard';
 import { isLive, type Status } from '../components/preview/preview-state';
-import { Button } from '../components/relay/Button';
-import { Callout } from '../components/relay/Extras';
 import { EmptyState } from '../components/relay/Panel';
 import { StatusDot } from '../components/relay/Status';
 import { duration, useNow } from '../components/SliceStepTrack';
@@ -130,15 +128,12 @@ function OfflineNotice() {
   const [since] = useState(() => Date.now());
   const now = useNow(true);
   return (
-    <div role="alert" className="mb-4">
-      <Callout
-        tone="destructive"
-        icon="circle-alert"
-        title="Can’t reach Relay"
-        description={<span className="tabular-nums">Showing what was running {duration(now - since)} ago.</span>}
-        actions={<Button icon="rotate-cw" onClick={() => socket.wake()}>Try again</Button>}
-      />
-    </div>
+    <OwnerSurface
+      variant="inline"
+      className="mb-4 tabular-nums"
+      surface={{ ...renderSurface({ code: 'problem.relay_unreachable' }), body: `Showing what was running ${duration(now - since)} ago.` }}
+      onRetry={() => socket.wake()}
+    />
   );
 }
 

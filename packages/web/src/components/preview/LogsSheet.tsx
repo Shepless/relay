@@ -3,10 +3,11 @@ import { cn } from '../../ui/cn';
 import type { ViewValue } from '../../transport/ws';
 import { stripAnsi } from '../ansi';
 import { CopyButton } from '../CodeBlock';
-import { Button, IconButton } from '../relay/Button';
+import { IconButton } from '../relay/Button';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { Sheet } from '../relay/Templates';
 import { usePreviewLog } from './usePreviewLog';
+import { OwnerSurface } from '../relay/OwnerSurface';
 
 /** The most log lines kept on screen: a long-running preview's log grows without end, what is shown does not. */
 const KEEP_LINES = 1000;
@@ -104,9 +105,8 @@ export function LogsSheet({ projectId, services, browser, count, branch, onClose
       <div className="flex min-h-full min-w-0 flex-col">
         <LogRows rows={rows} showSource={active === ALL} />
         {log.ended !== null && (
-          <div role="alert" className="small flex items-center justify-between gap-2 border-t border-hairline bg-card px-4 py-2 text-destructive md:px-6">
-            <span className="min-w-0">{log.ended}</span>
-            <Button size="sm" icon="rotate-cw" onClick={log.retry}>Reconnect</Button>
+          <div className="border-t border-hairline bg-card px-4 py-2 md:px-6">
+            <OwnerSurface variant="inline" prefix="Log stream stopped" failure={log.ended} onRetry={log.retry} />
           </div>
         )}
       </div>

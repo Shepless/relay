@@ -161,7 +161,7 @@ test('retints in place, clears locally and allows restart after an open failure'
   root.style.setProperty('--background', 'navy');
   await wire.fail('terminal.open', 'Shell unavailable');
   expect(terminal.options.theme?.background).toBe('navy');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   const click = (label: string) => act(() => document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
   click('Clear');
   expect(terminal.clear).toHaveBeenCalledOnce();

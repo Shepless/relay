@@ -98,7 +98,7 @@ test('the approval form keeps a draft across tabs, requires feedback to revise a
   screen.show(run('awaiting_gate'));
   expect(button('Stop')).toBeDefined();
   act(() => button('Request changes').click());
-  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what Research should change, then redo it.');
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain('Say what Research should change, then redo it.');
   expect(screen.actions.resolveGate).not.toHaveBeenCalled();
   const note = dialog()!.querySelector('textarea')!;
   act(() => {

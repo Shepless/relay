@@ -1,12 +1,13 @@
 import type { DispatchHandoffKind, DispatchId, RpcOutput } from '@relay-v3/contract';
 import { useEffect, useRef, useState } from 'react';
-import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
-import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { CopyButton } from './CodeBlock';
 import { compactTokens } from './format-tokens';
+import { OwnerSurface } from './relay/OwnerSurface';
+import type { RenderedSurface } from '@relay-v3/contract';
+import { describeSurface } from '../transport/error';
 
 interface StepHandoff {
   readonly kind: DispatchHandoffKind;
@@ -19,7 +20,7 @@ const KIND_LABEL: Readonly<Record<DispatchHandoffKind, string>> = {
   plan: 'plan', build_to_review: 'diff + commit', review_to_repair: 'diff + findings', gate_note: 'gate note', step_output: 'step output',
 };
 
-type Full = { readonly status: 'idle' } | { readonly status: 'loading' } | { readonly status: 'error'; readonly message: string } | { readonly status: 'ready'; readonly text: string };
+type Full = { readonly status: 'idle' } | { readonly status: 'loading' } | { readonly status: 'error'; readonly surface: RenderedSurface } | { readonly status: 'ready'; readonly text: string };
 interface PillState { readonly key: string; readonly open: boolean; readonly full: Full }
 
 /**
@@ -52,7 +53,7 @@ export function StepHandoffPill({ projectId, dispatchId, handoff }: { readonly p
       },
       (error: unknown) => {
         if (inFlight.current === requestKey) inFlight.current = null; // a failed read may be tried again
-        if (live.current === requestKey) update(requestKey, { full: { status: 'error', message: messageOf(error) } });
+        if (live.current === requestKey) update(requestKey, { full: { status: 'error', surface: describeSurface(error) } });
       },
     );
   };
@@ -82,10 +83,7 @@ export function StepHandoffPill({ projectId, dispatchId, handoff }: { readonly p
               <div><CopyButton text={full.text === '' ? handoff.preview : full.text} label="Copy handoff" /></div>
             </>
           ) : full.status === 'error' ? (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-destructive" role="alert">
-              <span>{full.message}</span>
-              <Button size="sm" onClick={load}>Retry</Button>
-            </div>
+            <OwnerSurface variant="inline" prefix="Couldn’t load the handoff" surface={full.surface} onRetry={load} />
           ) : (
             <>
               <pre className="max-h-64 overflow-y-auto font-mono text-xs break-words whitespace-pre-wrap text-muted-foreground">{handoff.preview}</pre>

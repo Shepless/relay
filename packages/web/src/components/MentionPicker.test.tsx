@@ -107,8 +107,8 @@ test('a failed search says so with Retry, and an empty one says what to try', as
   const composer = mount(search);
   composer.type('@zz');
   await composer.settle();
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t search the roadmap.');
-  act(() => (document.querySelector('[role="alert"] button') as HTMLButtonElement).click());
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t search the roadmap');
+  act(() => (Array.from(document.querySelectorAll('[role="alert"] button')).find((each) => each.textContent === 'Try again') as HTMLButtonElement).click());
   await composer.settle();
   expect(search).toHaveBeenCalledTimes(2);
   composer.press('Enter'); // nothing to pick: Enter sends what is typed

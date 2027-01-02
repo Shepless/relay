@@ -1,4 +1,3 @@
-import { messageOf } from '../transport/error';
 import type { InboxItem } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { useTransport } from '../transport/react';
@@ -7,6 +6,9 @@ import { ApprovalCard, wizardQuestion } from './ApprovalCard';
 import type { QuestionItem } from './chat-exchanges';
 import type { InboxButton } from './inbox-actions';
 import { Skeleton } from './relay/Extras';
+import { OwnerSurface } from './relay/OwnerSurface';
+import type { RenderedSurface } from '@relay-v3/contract';
+import { describeSurface } from '../transport/error';
 
 export function inlineCardIdOf(item: InboxItem): number | null {
   if ((item.kind !== 'question' && item.kind !== 'approval') || item.sessionId === undefined || item.releaseId !== undefined) return null;
@@ -36,7 +38,7 @@ function AnswerCard({ projectId, item, cardId, onAnswered }: InlineAnswerProps) 
   const socket = useTransport();
   const sessionId = item.sessionId!;
   const { ordinal } = item;
-  const [card, setCard] = useState<{ readonly question: QuestionItem | null } | { readonly failure: string } | null>(null);
+  const [card, setCard] = useState<{ readonly question: QuestionItem | null } | { readonly surface: RenderedSurface } | null>(null);
   const [sent, setSent] = useState<string | undefined>(undefined);
   useEffect(() => {
     let current = true;
@@ -45,7 +47,7 @@ function AnswerCard({ projectId, item, cardId, onAnswered }: InlineAnswerProps) 
         const found = items.find((each): each is QuestionItem => each.kind === 'question' && each.id === cardId);
         if (current) setCard({ question: found ?? null });
       },
-      (failure: unknown) => current && setCard({ failure: messageOf(failure) }),
+      (failure: unknown) => current && setCard({ surface: describeSurface(failure) }),
     );
     return () => {
       current = false;
@@ -53,7 +55,7 @@ function AnswerCard({ projectId, item, cardId, onAnswered }: InlineAnswerProps) 
   }, [socket, projectId, sessionId, cardId, ordinal]);
   const upload = useCallback((file: File) => uploadFile(projectId, file), [projectId]);
   if (card === null) return <Skeleton className="h-16 w-full" />;
-  if ('failure' in card) return <p role="alert" className="caption text-destructive wrap-anywhere">{card.failure}</p>;
+  if ('surface' in card) return <OwnerSurface variant="inline" surface={card.surface} />;
   const question = card.question;
   if (question === null || question.binding?.kind === 'release') return <p className="caption text-muted-foreground">Open the chat to answer this one.</p>;
   return (

@@ -35,6 +35,39 @@ const propertyName = (node) => (ts.isPropertyAccessExpression(node) ? node.name.
 const SCOPED_COMPONENT = /^packages\/web\/src\/components\/(?:(?:preview|diff|code)\/|(?:relay\/OwnerSurface|ask-lead)\.tsx$)/;
 const HANDOFF = 'enqueueLeadDraftHandoff';
 
+/**
+ * Operational errors render through OwnerSurface, which owns the alert role. These are the hand-written alerts that
+ * remain, mostly form field hints, as a count per file under packages/web/src: any further one is a violation.
+ */
+const RAW_ALERTS = {
+  'components/Composer.tsx': 1,
+  'components/ChartBlock.tsx': 1,
+  'components/FileAttachDialog.tsx': 1,
+  'components/FolderPicker.tsx': 1,
+  'components/HostAccessPanel.tsx': 2,
+  'components/OwnerEditSheet.tsx': 3,
+  'components/PipelineCompanionsEditor.tsx': 1,
+  'components/PipelineIssuesStage.tsx': 1,
+  'components/PipelinePublishStage.tsx': 2,
+  'components/ReleasePublishPlan.tsx': 1,
+  'components/RemoveProjectDialog.tsx': 1,
+  'components/TriggerSheet.tsx': 1,
+  'components/architecture/ArchitectureModelPicker.tsx': 1,
+  'components/home/GlobalSetupTile.tsx': 1,
+  'components/home/HomeQuickTaskModal.tsx': 1,
+  'components/preview/ConsoleView.tsx': 1,
+  'components/relay/ToastRegion.tsx': 1,
+  'components/settings/ProjectSetupTab.tsx': 1,
+  'components/work-pulls/PullsPage.tsx': 1,
+  'components/workflow-canvas/WorkflowDialogs.tsx': 2,
+  'components/workflow-canvas/WorkflowDrawer.tsx': 2,
+  'components/workflow-canvas/WorkflowNotices.tsx': 1,
+  'screens/ProjectSettings.tsx': 1,
+};
+
+const mentionsAlert = node => (ts.isStringLiteralLike(node) ? node.text === 'alert' : Boolean(ts.forEachChild(node, mentionsAlert)));
+const isRawAlert = node => ts.isJsxAttribute(node) && node.name.getText() === 'role' && node.initializer !== undefined && mentionsAlert(node.initializer);
+
 const referenceName = node => ts.isIdentifier(node) ? node.text : propertyName(node);
 
 function bypassesAgentScope(node, checker) {
@@ -238,7 +271,10 @@ export function boundaryViolations(rel, code, program) {
   const rawDisplay = pkg === 'web' && rel.endsWith('.tsx') && rel !== 'packages/web/src/components/relay/OwnerSurface.tsx' ? surfaceBindings(checker) : null;
   const producer = LOG_PRODUCER.test(rel);
   const scoped = SCOPED_COMPONENT.test(rel) && !isTest(rel);
+  const alertFile = rel.startsWith('packages/web/src/') && !isTest(rel);
+  let alertsLeft = RAW_ALERTS[rel.slice('packages/web/src/'.length)] ?? 0;
   const visit = (node) => {
+    if (alertFile && isRawAlert(node) && alertsLeft-- <= 0) report(node, 'web-raw-alert');
     if (scoped && bypassesAgentScope(node, checker)) report(node, 'agent-scope');
     const rule = producer && rawLog(node) ? 'engine-raw-log' : syntaxViolation(node, rel, rawDisplay);
     if (rule) report(node, rule);

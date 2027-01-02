@@ -469,7 +469,7 @@ export function GateControl({
         </Button>
       </CardActions>
       {error && <OwnerSurface variant="inline" surface={error.surface} onRetry={error.retry} />}
-      {problem !== null && <p role="alert" className="small break-words text-destructive">{problem}</p>}
+      {problem !== null && <OwnerSurface variant="inline" prefix="Note needed" surface={{ code: 'problem.something_went_wrong', params: { explanation: problem } }} />}
     </div>
   );
 }

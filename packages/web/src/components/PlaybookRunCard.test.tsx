@@ -130,7 +130,7 @@ test('a gate with a step before it offers to revise that step: it needs a note, 
   await render([notice('awaiting_gate', [step('investigate', 'succeeded'), step('approve', 'waiting', { type: 'gate' })])], actions);
   await act(async () => button('Request changes')?.click());
   expect(resolveGate).not.toHaveBeenCalled();
-  expect(text('[role="alert"]')).toBe('Say what Investigate should change, then redo it.');
+  expect(text('[role="alert"]')).toContain('Say what Investigate should change, then redo it.');
   // typing clears the prompt, and the note goes as feedback with revise on
   await type(card()!.querySelector('textarea')!, 'Check the cache too');
   expect(text('[role="alert"]')).toBeUndefined();

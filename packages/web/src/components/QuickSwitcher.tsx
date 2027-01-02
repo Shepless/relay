@@ -8,6 +8,7 @@ import { AttentionCount, Monogram } from './relay/Badge';
 import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { buildQuickSwitcherItems, filterQuickSwitcherItems, type QuickSwitcherSource } from './quick-switcher-items';
+import { OwnerSurface } from './relay/OwnerSurface';
 
 const OTHER_DIALOG = '[role="dialog"], [role="alertdialog"]';
 
@@ -129,6 +130,6 @@ function ProjectListFeedback({ view, empty }: { readonly view: TypedViewEntry<'p
   if (view?.status === 'loading') {
     return <div role="status" className={row}><span className="sr-only">Loading projects…</span><Skeleton className="my-1 h-3 w-32" /></div>;
   }
-  if (view?.status === 'error') return <p role="alert" className={row}>{view.message}</p>;
+  if (view?.status === 'error') return <OwnerSurface variant="inline" className="mx-3 my-2" prefix="Couldn’t load projects" failure={view.failure} />;
   return empty ? <p role="status" className={row}>No projects yet</p> : null;
 }

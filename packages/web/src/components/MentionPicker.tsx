@@ -5,9 +5,9 @@ import type { ViewValue } from '../transport/ws';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { mentionId, type Mention } from './composer-trigger';
-import { Button } from './relay/Button';
 import { Icon, Spinner } from './relay/Icon';
 import { MILESTONE_STATUS_TONE, SLICE_STATUS_TONE, StatusBadge, StatusDot, WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
+import { OwnerSurface } from './relay/OwnerSurface';
 
 /** How long typing rests before the roadmap is searched, so a code typed quickly is searched once. */
 export const MENTION_SEARCH_MS = 120;
@@ -18,7 +18,7 @@ export interface MentionSource {
   readonly search: (query: string) => Promise<readonly Mention[]>;
 }
 
-type Found = { readonly status: 'ready'; readonly candidates: readonly Mention[] } | { readonly status: 'loading' } | { readonly status: 'error' };
+type Found = { readonly status: 'ready'; readonly candidates: readonly Mention[] } | { readonly status: 'loading' } | { readonly status: 'error'; readonly failure: unknown };
 
 /**
  * The `@` picker's state for the mention being typed (`query`, null while none is): the roadmap searched once typing
@@ -38,7 +38,7 @@ export function useMentionPicker(source: MentionSource | undefined, query: strin
     const timer = setTimeout(() => {
       search(query).then(
         (candidates) => live && setFound({ status: 'ready', candidates }),
-        () => live && setFound({ status: 'error' }),
+        (failure: unknown) => live && setFound({ status: 'error', failure }),
       );
     }, MENTION_SEARCH_MS);
     return () => {
@@ -161,12 +161,9 @@ function MentionBody({ projectId, picker, ids, onPick }: { readonly projectId: s
   }
   if (found.status === 'error') {
     return (
-      <div role="alert" className="caption flex items-center gap-2 px-3 py-2.5">
-        <Icon name="triangle-alert" size={14} className="text-destructive" />
-        <span className="flex-1">Couldn’t search the roadmap.</span>
-        <Button size="sm" onMouseDown={(event) => event.preventDefault()} onClick={picker.retry}>
-          Retry
-        </Button>
+      // a press here must not take the focus from the text box
+      <div className="p-2" onMouseDown={(event) => event.preventDefault()}>
+        <OwnerSurface variant="inline" prefix="Couldn’t search the roadmap" failure={found.failure} onRetry={picker.retry} />
       </div>
     );
   }
