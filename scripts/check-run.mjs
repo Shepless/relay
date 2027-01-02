@@ -9,7 +9,7 @@ import { checkScope, DOC_FILE, LEAF_FILE, MAX_LEAF_FILES, RELATED_FILE } from '.
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
 const TEST_FILE = /\.test\.tsx?$/;
 /**
- * Vitest workers for a leaf's related run, never above the grant. More workers barely help: on 21 related files 4 took
+ * Vitest workers for a leaf or backend related run, never above the grant. More workers barely help: on 21 related files 4 took
  * ~16 s against ~13 s at 8 or 14, so 4 leaves the slots to the gates beside it (measurements in the slice's leaf-parity report).
  */
 const LEAF_WORKERS = 4;
@@ -104,8 +104,10 @@ function relatedPhases(scope, workers, nodeTestWidth, withTests) {
   ];
   const slow = [{ script: 'check:fitness', weight: nodeTestWidth, args: [] }];
   if (withTests) {
+    // Capped like a leaf's, so fitness starts beside it; the widened package run takes the whole grant.
+    const related = Math.min(workers, LEAF_WORKERS);
     slow.unshift({
-      script: 'test:related', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, ...scope.related],
+      script: 'test:related', weight: related, args: ['--project=unit', `--maxWorkers=${related}`, ...scope.related],
       widen: { script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, ...dirs] },
     });
     if (guards.length > 0) slow.push({ script: 'test', weight: 1, args: ['--maxWorkers=1', ...guards] });
@@ -151,6 +153,12 @@ export function checkPhases(argv, workers, nodeTestWidth) {
   }
   return withTests ? [fast, slow, BENCH_PHASE] : [fast, slow];
 }
+
+/**
+ * The environment of one gate's process. Vitest lets VITEST_MAX_WORKERS override both `--maxWorkers` and a project's
+ * `maxWorkers`, so each gate gets its own slot weight there, never one value for the whole check.
+ */
+export const gateEnv = (env, { weight }) => ({ ...env, VITEST_MAX_WORKERS: String(weight) });
 
 /** True unless Vitest's JSON report at `file` counts some tests: a missing or unreadable report proves nothing ran. */
 function ranNoTests(file) {

@@ -12,13 +12,13 @@ test('known heavy files rank first in priority order, then the rest largest-firs
     spec('a.test.ts'),
     spec('packages/engine/src/pipeline/coordinator.test.ts'),
     spec('b.test.ts'),
-    spec('packages/engine/src/architecture/service.test.ts'),
+    spec('packages/engine/src/git/merge-queue.test.ts'),
     spec('missing.test.ts'),
     spec('c.test.ts'),
   ];
   const ordered = orderTestSpecs(input, (path) => sizes[path.replace('/repo/', '')] ?? 0);
   assert.deepEqual(ids(ordered), [
-    'packages/engine/src/architecture/service.test.ts',
+    'packages/engine/src/git/merge-queue.test.ts',
     'packages/engine/src/pipeline/coordinator.test.ts',
     'b.test.ts',
     'c.test.ts',

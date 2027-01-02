@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkBudget, slotPool } from './check-budget.mjs';
-import { cacheIsStale, checkPhases, finalReport, gateLine, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateEnv, gateLine, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
@@ -24,7 +24,6 @@ const pool = slotPool(budget);
 const env = {
   ...process.env,
   RELAY_CPU_BUDGET: String(budget),
-  VITEST_MAX_WORKERS: String(workers),
   RELAY_NODE_TEST_CONCURRENCY: String(nodeTestWidth),
   GOMAXPROCS: process.env.GOMAXPROCS || String(budget),
 };
@@ -56,12 +55,12 @@ const { argv, mode } = withChangedScope(process.argv.slice(2), read, existsSync)
 const phases = checkPhases(argv, workers, nodeTestWidth);
 
 /** Runs one npm script with its output captured, and prints one line when it ends. */
-function gate({ script, args }) {
+function gate({ script, args, weight }) {
   const started = performance.now();
   return new Promise((resolve) => {
     const child = spawn('npm', ['run', '--silent', script, ...(args.length ? ['--', ...args] : [])], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env,
+      env: gateEnv(env, { weight }),
     });
     let output = '';
     child.stdout.on('data', (chunk) => (output += chunk));

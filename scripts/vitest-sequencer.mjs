@@ -4,26 +4,25 @@ import { BaseSequencer } from 'vitest/node';
 // Measured slowest integration suites, slowest first. Starting them at the very beginning keeps every worker busy
 // until the end instead of leaving cores idle behind a slow file that starts late.
 const HEAVY_FIRST = [
-  'packages/engine/src/architecture/service.test.ts',
-  'packages/engine/src/pipeline/remote-recovery.test.ts',
-  'packages/engine/src/pipeline/coordinator.test.ts',
   'packages/engine/src/git/merge-queue.test.ts',
   'packages/engine/src/pipeline/remote.test.ts',
+  'packages/engine/src/pipeline/remote-recovery.test.ts',
+  'packages/engine/src/pipeline/coordinator.test.ts',
   'packages/engine/src/pipeline/adapters.test.ts',
   'packages/engine/src/pipeline/workflow-runner.test.ts',
+  'packages/engine/src/git/milestone-branch.test.ts',
+  'packages/engine/src/architecture/archify-adapter.test.ts',
   'packages/engine/src/git/worktrees.test.ts',
+  'packages/engine/src/git/merge-batch.test.ts',
+  'packages/web/src/screens/LeadChat.test.tsx',
+  'packages/engine/src/pipeline/playbook-runner.test.ts',
+  'packages/server/src/control/server-ops.test.ts',
+  'packages/engine/src/views/chat.test.ts',
+  'packages/web/src/screens/Workflows.test.tsx',
+  'packages/web/src/screens/Work.test.tsx',
   'packages/engine/src/pipeline/m54-rebase-healing.test.ts',
   'packages/engine/src/pipeline/crash-restart.test.ts',
-  'packages/engine/src/git/diff.test.ts',
-  'packages/engine/src/views/work-rail.test.ts',
-  'packages/engine/src/acp/chat-runner.test.ts',
-  'packages/engine/src/git/milestone-branch.test.ts',
-  'packages/web/src/screens/Workflows.test.tsx',
   'packages/engine/src/pipeline/exit-gate.test.ts',
-  'packages/server/src/updater/apply.test.ts',
-  'packages/engine/src/acp/handover-fork.test.ts',
-  'packages/storage/src/migrator/import-setup.test.ts',
-  'packages/web/src/screens/Architecture.test.tsx',
 ];
 
 const heavyRank = (path) => {

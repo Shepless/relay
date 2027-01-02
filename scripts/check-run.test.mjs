@@ -1,10 +1,14 @@
 // node --test relay-v3/scripts/: `npm run check` skips the slow phase after a failed fast gate, and prints failures last.
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { BENCH_TESTS } from './check-budget.mjs';
-import { cacheIsStale, checkPhases, finalReport, gateLine, parseScope, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateEnv, gateLine, parseScope, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
 const fakeRun = (failing, ran) => async ({ script }) => {
@@ -312,9 +316,65 @@ test('a backend related run builds Node bundles, type checks, lints the files, t
   const [fast, slow] = checkPhases([relatedScope(['engine'], related, [PARITY])], 6, 2);
   assert.deepEqual(shape(fast), [['build', 1, ['--node']], ['typecheck', 1, []], ['lint:paths', 1, [...related, PARITY]], ['knip', 1, []]]);
   assert.deepEqual(shape(slow), [
-    ['test:related', 6, ['--project=unit', '--maxWorkers=6', ...related]], ['check:fitness', 2, []], ['test', 1, ['--maxWorkers=1', PARITY]],
+    ['test:related', 4, ['--project=unit', '--maxWorkers=4', ...related]], ['check:fitness', 2, []], ['test', 1, ['--maxWorkers=1', PARITY]],
   ]);
   assert.deepEqual(slow[0].widen, { script: 'test', weight: 6, args: ['--project=unit', '--maxWorkers=6', 'packages/engine'] });
+});
+
+test('a narrowed related run leaves fitness its slots, and only a full or widened run takes the whole grant', () => {
+  const [, [related, fitness]] = checkPhases([relatedScope(['engine'], [REL('engine', 'a.ts')])], 8, 4);
+  assert.ok(related.weight + fitness.weight <= 8);
+  assert.equal(related.widen.weight, 8);
+  const [, [full, fullFitness]] = checkPhases([], 8, 4);
+  assert.deepEqual([full.script, full.weight, fullFitness.script], ['test', 8, 'check:fitness']);
+  assert.ok(full.weight + fullFitness.weight > 8);
+});
+
+test('every Vitest gate gets its own slot weight as the worker limit, over an inherited one', () => {
+  const parent = { VITEST_MAX_WORKERS: '8', PATH: 'x' };
+  const selections = [[], [relatedScope(['engine'], [REL('engine', 'a.ts')], [BENCH_TESTS[1]])], [leafScope([WEB('a.ts')])]];
+  const gates = selections.flatMap((argv) => checkPhases(argv, 8, 4).flat())
+    .flatMap((gate) => (gate.widen ? [gate, gate.widen] : [gate]))
+    .filter((gate) => gate.script.startsWith('test'));
+  for (const gate of gates) {
+    const limit = gate.args.find((arg) => arg.startsWith('--maxWorkers='))?.split('=')[1]
+      ?? (gate.args.includes('--project=bench') ? '1' : undefined);
+    assert.deepEqual(gateEnv(parent, gate), { ...parent, VITEST_MAX_WORKERS: limit }, gate.args.join(' '));
+  }
+});
+
+// Real Vitest, not the planned arguments: each file says it started, then watches for the other one.
+test('two benchmark files never run together under a higher inherited worker limit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-bench-'));
+  try {
+    writeFileSync(join(dir, 'vitest.config.mjs'), 'export default { test: { globals: true, maxWorkers: 1 } };\n');
+    for (const [own, other] of [['a', 'b'], ['b', 'a']]) {
+      writeFileSync(join(dir, `${own}.test.mjs`), `
+        import { existsSync, writeFileSync, rmSync } from 'node:fs';
+        test('runs alone', async () => {
+          writeFileSync(${JSON.stringify(join(dir, own))}, '');
+          for (const end = Date.now() + 1500; Date.now() < end;) {
+            expect(existsSync(${JSON.stringify(join(dir, other))})).toBe(false);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+          rmSync(${JSON.stringify(join(dir, own))});
+        });
+      `);
+    }
+    const bench = checkPhases([], 8, 4).at(-1)[0];
+    const vitest = fileURLToPath(new URL('../node_modules/vitest/vitest.mjs', import.meta.url));
+    const child = spawn(process.execPath, [vitest, 'run', '--root', dir, '--config', join(dir, 'vitest.config.mjs')], {
+      env: gateEnv({ ...process.env, VITEST_MAX_WORKERS: '8' }, bench),
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, output);
+    assert.match(output, /2 passed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a related run skips Node bundles without engine or storage, never repeats a changed guard, and --static drops tests', () => {
