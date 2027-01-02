@@ -88,17 +88,18 @@ test('nextCronRun finds leap days, including across the non-leap 2100 and steppe
   expect(next('0 0 29 2 *', '2028-02-28T23:59:59Z')).toBe('2028-02-29T00:00:00.000Z');
 });
 
-test('nextCronRun stays under 1 ms for the worst-case 40-year search', () => {
+test('nextCronRun stays under 1 ms of CPU for the worst-case 40-year search', () => {
   const worst = schedule('0 0 29 2 */7');
   const from = at('2088-03-01T00:00:00Z');
   nextCronRun(worst, from);
-  let fastestMs = Infinity;
-  for (let i = 0; i < 10; i++) {
-    const started = performance.now();
-    nextCronRun(worst, from);
-    fastestMs = Math.min(fastestMs, performance.now() - started);
-  }
-  expect(fastestMs).toBeLessThan(1);
+  // CPU time, so waiting for a busy host's cores is not counted; the cheapest batch, so a collector pause is not either.
+  const batchMs = Array.from({ length: 5 }, () => {
+    const started = process.cpuUsage();
+    for (let i = 0; i < 20; i++) nextCronRun(worst, from);
+    const { user, system } = process.cpuUsage(started);
+    return (user + system) / 1000;
+  });
+  expect(Math.min(...batchMs) / 20).toBeLessThan(1);
 });
 
 test('isId validates a trigger id as a canonical lowercase UUID and narrows it to TriggerId', () => {

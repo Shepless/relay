@@ -20,9 +20,6 @@ const REQUEST = {
   idempotencyKey: 'release-1.4.0',
 } as const;
 
-/** Lets every pending job step run. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
-
 /**
  * A build prepares and removes its source on disk before and after Docker runs, which a fixed delay cannot cover on a
  * loaded host: these wait for the observable outcome instead.
@@ -356,7 +353,7 @@ describe('push', () => {
     const run = docker({ labels: built, tags: ['latest', '1.0.0', '1.4.0', '1.3.9', '1.10.0-rc.1', '1.2.0', '<none>', 'dev'] });
     const { releases, spawn } = jobs(checkout(), run.run, scriptedSpawn(() => ({ code: 0, output: 'pushed\n' })));
     const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
-    await settle();
+    await ended(releases, 'p-a', job.id);
 
     expect(spawn.processes.map((p) => p.line)).toEqual(['docker push localhost:5000/relay/app:1.4.0', 'docker push localhost:5000/relay/app:latest']);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', digest: `localhost:5000/relay/app@sha256:${'d'.repeat(64)}`, output: 'pushed\npushed\n' });
@@ -378,7 +375,7 @@ describe('push', () => {
     const run: typeof base.run = async (cmd, args, ms) => (args[0] === 'rmi' ? { code: 1, output: 'image is in use' } : base.run(cmd, args, ms));
     const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: '' })));
     const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id).state).toBe('succeeded');
   });
 
@@ -389,7 +386,7 @@ describe('push', () => {
     const run: typeof base.run = (cmd, args, ms) => (args[3]?.includes('RepoDigests') ? Promise.resolve({ code: 0, output: JSON.stringify(['other/repo@sha256:0', digest]) }) : base.run(cmd, args, ms));
     const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: '' })));
     const { job } = await releases.start('p-a', hub);
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', digest });
   });
 
@@ -406,17 +403,17 @@ describe('push', () => {
     };
     const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: 'line\n' })));
     const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
-    await settle();
+    await vi.waitFor(() => expect(releaseDigest).toBeDefined());
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'running', output: 'line\nline\n' });
     releaseDigest?.();
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', output: 'line\nline\n' });
   });
 
   test('pushing an image that was not built for this release fails without pushing', async () => {
     const { releases, spawn } = jobs(checkout(), docker({ labels: {} }).run);
     const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
-    await settle();
+    await ended(releases, 'p-a', job.id);
     expect(spawn.processes).toEqual([]);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('Press Retry to build it again') });
   });
@@ -559,8 +556,8 @@ describe('registry credentials', () => {
 
   test('without credentials no DOCKER_CONFIG is set', async () => {
     const { releases, spawn } = jobs(checkout(), docker({ labels: built }).run, scriptedSpawn(() => ({ code: 0, output: '' })));
-    await releases.start('p-a', { ...REQUEST, phase: 'push' });
-    await settle();
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await ended(releases, 'p-a', job.id);
     expect(spawn.processes.map((p) => p.extraEnv)).toEqual([{}, {}]);
   });
 });
@@ -625,7 +622,7 @@ describe('bounds', () => {
     expect(done.output.endsWith('$HOME;added')).toBe(true);
 
     const slow = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => { console.log("got SIGTERM"); process.exit(143); }); console.log("ready"); setInterval(() => {}, 1000)'], { timeoutMs: 10_000 });
-    while (!slow.tail().includes('ready')) await settle();
+    await vi.waitFor(() => expect(slow.tail()).toContain('ready'), { timeout: 10_000 });
     slow.cancel();
     expect(await slow.done).toMatchObject({ code: 143, cancelled: true, timedOut: false, output: expect.stringContaining('got SIGTERM') });
 
@@ -780,7 +777,7 @@ describe('source and shutdown', () => {
       await vi.waitFor(() => expect(reached).toHaveBeenCalledTimes(1));
       let done = false;
       const down = releases.shutdown().then(() => { done = true; });
-      await settle();
+      await new Promise(setImmediate);
       expect(done).toBe(false);
       release();
       await down;

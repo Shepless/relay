@@ -78,8 +78,11 @@ function harness({ noLead = false } = {}) {
     const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
     dispatcher.start();
     cleanups.push(async () => {
-      await dispatcher.drain();
-      vi.useRealTimers();
+      try {
+        await dispatcher.drain();
+      } finally {
+        vi.useRealTimers();
+      }
     });
     return dispatcher;
   };

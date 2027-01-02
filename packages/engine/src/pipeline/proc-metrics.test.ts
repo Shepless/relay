@@ -1,5 +1,6 @@
 // Process-tree telemetry: only the child's own tree, bounded per tick, null-safe off Linux.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,11 +57,18 @@ test('off Linux, or with no child, every figure is null', async () => {
 });
 
 test.skipIf(process.platform !== 'linux')('a real child\'s tree is measured from /proc', async () => {
-  const child = spawn('sh', ['-c', 'sleep 0.4 & sleep 0.4; wait'], { stdio: 'ignore' });
-  const sampler = new ProcSampler(child.pid, { intervalMs: 50 });
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  const metrics = await sampler.stop();
-  await new Promise((resolve) => child.once('exit', resolve));
+  // A shell with a child of its own, saying so once both run, and alive until killed.
+  const child = spawn('sh', ['-c', 'sleep 30 & echo ready; wait'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = once(child, 'exit');
+  let metrics;
+  try {
+    await once(child.stdout, 'data');
+    // The constructor's own tick samples the tree, and stop() awaits it.
+    metrics = await new ProcSampler(child.pid, { intervalMs: 60_000 }).stop();
+  } finally {
+    process.kill(-(child.pid as number), 'SIGKILL');
+    await exited;
+  }
   expect(metrics.peakProcs).toBeGreaterThanOrEqual(2);
   expect(metrics.peakRssMb).toBeGreaterThanOrEqual(0);
   expect(metrics.cpuMs).toBeGreaterThanOrEqual(0);

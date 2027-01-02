@@ -102,9 +102,12 @@ test('reminders wake through committed receipts, complete one-shots, catch up cr
   const dispatcher = new EventDispatcher(conn, blobs, new Map(listeners(conn, blobs)).set('conversation', conversationListener(conn)));
   const queued: (() => void)[] = [];
   cleanups.push(async () => {
-    await dispatcher.drain();
-    vi.useRealTimers();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await dispatcher.drain();
+    } finally {
+      vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   const delivered: { sessionId: string; prompt: string }[] = [];
   const queue = new ChatQueue(conn, blobs, clock.now);

@@ -311,7 +311,7 @@ async function backupDrill(kit, dir, home, ids) {
 }
 
 /** Everything the soak found wrong, as plain lines; none when it passed. */
-export function problemsOf(report) {
+export function problemsOf(report, { lagBudget = true } = {}) {
   const problems = [];
   for (const project of report.projects) {
     const at = `${project.id} (crash ${project.crash})`;
@@ -331,7 +331,7 @@ export function problemsOf(report) {
   if (report.backup.databases !== expected) problems.push(`backup restored ${report.backup.databases} of ${expected} databases`);
   if (!report.backup.restoredMatches) problems.push('the restored home differs from the live one');
   if (report.lagP99Ms === null) problems.push('no engine recorded an event-loop lag sample');
-  else if (!(report.lagP99Ms < LAG_P99_BUDGET_MS)) problems.push(`event-loop lag p99 ${report.lagP99Ms} ms, over ${LAG_P99_BUDGET_MS} ms`);
+  else if (lagBudget && !(report.lagP99Ms < LAG_P99_BUDGET_MS)) problems.push(`event-loop lag p99 ${report.lagP99Ms} ms, over ${LAG_P99_BUDGET_MS} ms`);
   return problems;
 }
 

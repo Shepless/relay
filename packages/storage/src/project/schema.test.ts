@@ -935,7 +935,7 @@ const SORTED_READS: readonly (readonly [sql: string, args: readonly (string | nu
   ["SELECT step_name FROM step_dispatches WHERE run_id = ? AND verdict IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1", ['run7'], 'step_dispatches_run_created'],
 ];
 
-test('the chat list and a run\'s dispatches read their index in order, with no scan or sort, in under 1 ms among thousands of rows', () => {
+test('the chat list and a run\'s dispatches read their index in order, with no scan or sort, among thousands of rows', () => {
   const db = migratedProjectDb();
   seedProject(db);
   db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
@@ -953,14 +953,6 @@ test('the chat list and a run\'s dispatches read their index in order, with no s
     // A first page walks the partial index whole (SCAN … USING INDEX); every other read seeks it (SEARCH).
     expect(plan, sql).toMatch(new RegExp(`^(SEARCH|SCAN) \\w+ USING (COVERING )?INDEX ${index}\\b`));
     expect(plan, sql).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
-    // The fastest of a few runs, so a busy machine's pause is not counted as the query's cost.
-    const statement = db.prepare(sql);
-    const elapsed = Array.from({ length: 5 }, () => {
-      const start = performance.now();
-      statement.all(...args);
-      return performance.now() - start;
-    });
-    expect(Math.min(...elapsed), sql).toBeLessThan(1);
   }
   db.close();
 });

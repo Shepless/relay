@@ -111,7 +111,7 @@ test('without Compose, a root Dockerfile.<name> and each folder\'s Dockerfile ar
 
 test('a repository with nothing to suggest, or none at all, suggests nothing', () => {
   expect(detectCompanionCandidates(repoWith({ Dockerfile: 'FROM node' }), PRIMARY)).toEqual([]);
-  expect(detectCompanionCandidates(join(tmpdir(), 'relay-no-such-repo'), PRIMARY)).toEqual([]);
+  expect(detectCompanionCandidates(join(repoWith({}), 'no-such-repo'), PRIMARY)).toEqual([]);
 });
 
 test('a trailing slash on a build context is dropped from the context and its watch path, and an interpolated image name falls back to a sibling', () => {

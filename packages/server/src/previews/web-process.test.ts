@@ -326,8 +326,12 @@ test('another program already on the port\'s IPv6 loopback is not taken for the 
   await once(other, 'listening');
   try {
     // the service binds only once it has been probed, so `::1` alone answers at first
-    const late = `${NODE} "setTimeout(() => require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT, '127.0.0.1'), 300)"`;
-    await expect(noGrace.start('p', run(services({ name: 'web', command: late, port })))).resolves.toMatchObject({ state: 'running' });
+    const probed = join(folder(), 'probed');
+    const late = `${NODE} "const wait = setInterval(() => { if (!require('fs').existsSync('${probed}')) return; clearInterval(wait); require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT, '127.0.0.1') }, 20)"`;
+    const started = noGrace.start('p', run(services({ name: 'web', command: late, port })));
+    await expect.poll(async () => (await noGrace.status('p')).services?.[0]?.state).toBe('starting');
+    writeFileSync(probed, '');
+    await expect(started).resolves.toMatchObject({ state: 'running' });
   } finally {
     await noGrace.stopAll();
     other.close();

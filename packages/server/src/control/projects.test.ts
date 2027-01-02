@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { cloneRepository, checkRepository, listFolder } from './projects';
 
 const git = (cwd: string, ...args: string[]): string =>
@@ -32,7 +32,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  process.env = { ...saved };
+  vi.useRealTimers();
+  // Restored in place: replacing `process.env` would detach it from the environment child processes inherit.
+  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+  Object.assign(process.env, saved);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -122,8 +125,21 @@ test('a clone is stopped once git goes silent, not for taking long while it repo
 
   // Like the real git, which reports the download only when asked for progress and not also told to be quiet.
   script(`case " $* " in *' --quiet '*|*' -q '*) say=: ;; *' --progress '*) say=printf ;; *) say=: ;; esac
-for i in 1 2 3 4 5 6; do $say 'Receiving objects: %s0%%\\r' $i >&2; sleep 0.15; done`);
-  await cloneRepository({ url, projectsRoot: root, folder: 'slow' }, 600);
+for i in 1 2 3; do while [ ! -e '${dir}'/go$i ]; do sleep 0.01; done; $say 'Receiving objects: %s0%%\\r' $i >&2; : > '${dir}'/said$i; done`);
+  // The silence limit runs on a fake clock, moved 500 ms between reports: three silences under the limit, well over it together.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let settled = false;
+  const slow = cloneRepository({ url, projectsRoot: root, folder: 'slow' }, 600).finally(() => (settled = true));
+  for (const i of [1, 2, 3]) {
+    await vi.advanceTimersByTimeAsync(500);
+    writeFileSync(join(dir, `go${i}`), '');
+    // A turn of the event loop reads git's pipe, which was written before the marker appeared.
+    do await new Promise(setImmediate);
+    while (!settled && !existsSync(join(dir, `said${i}`)));
+    await new Promise(setImmediate);
+  }
+  await slow;
+  vi.useRealTimers();
 
   script('exec sleep 30');
   await expect(cloneRepository({ url, projectsRoot: root, folder: 'hung' }, 600)).rejects.toThrow('Cloning timed out');

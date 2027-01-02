@@ -32,6 +32,13 @@ import { addSlice, sliceRow, testProject, workflow } from './fixture';
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
 
+/** A new temp folder, removed after the test. */
+function scratchDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 const [OPUS, GEMINI] = [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'gemini' }] as const;
 const catalog = [OPUS, GEMINI].map((slot) => ({ ...slot, available: true }));
 const review: WorkflowStep = { ...(workflow('feature').steps.find((step) => step.step_name === 'review') as WorkflowStep), models: [OPUS, GEMINI] };
@@ -1085,7 +1092,7 @@ const askFor = (
   // The built-in steps ship a craft brief; only a brief the caller passes belongs in the task under test.
   const step: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep, ...playbook, step_name: stepName };
   if (playbook.brief === undefined) delete step.brief;
-  return stepTask({ conn, blobs: new BlobStore(join(tmpdir(), 'relay-no-blobs')) }, {
+  return stepTask({ conn, blobs: new BlobStore(join(scratchDir(), 'no-blobs')) }, {
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   }, builds, buildFiles, reviewed);
@@ -1347,10 +1354,12 @@ test('with no model that can run it, the release notes fall back to the structur
 
   // An abort mid-turn while the model is running also propagates without clobbering metadata.
   const controller = new AbortController();
-  const hanging = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { snapshots: modelSnapshots(), spawn: notesRunner([], null) });
-  const notes = hanging.release.notes(noteContext(controller.signal));
-  setTimeout(() => controller.abort(new Error('reaped')), 50);
-  await expect(notes).rejects.toThrow('reaped');
+  const asked: string[] = [];
+  const hanging = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { snapshots: modelSnapshots(), spawn: notesRunner(asked, null) });
+  const rejected = expect(hanging.release.notes(noteContext(controller.signal))).rejects.toThrow('reaped');
+  await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 10_000 });
+  controller.abort(new Error('reaped'));
+  await rejected;
   expect(notesMeta(conn)).toEqual({ source: 'deterministic', model: null });
 
   conn.prepare("UPDATE releases SET data_json = '{\"notesSource\":\"owner\"}' WHERE id = 'r1'").run();

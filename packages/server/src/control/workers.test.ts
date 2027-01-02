@@ -306,7 +306,7 @@ test('signing out runs the logout there and trusts the worker\'s own check, even
   await signIns.close();
 });
 
-test('cancelling, timing out or losing the worker stops the program there and leaves nothing listening', async () => {
+test('cancelling, timing out or losing the worker stops the program there and leaves nothing listening', async ({ onTestFinished }) => {
   const { store, manage, redeem, issue, worker, signIns } = setup();
   const { workerId } = await redeem((await issue()).code);
   store.workers.setCapabilities(workerId, capabilities(false));
@@ -345,6 +345,7 @@ test('cancelling, timing out or losing the worker stops the program there and le
   expect((await refused.answer).workers[0]?.signIns[0]?.flow.message).toMatch(/in ChatGPT Security Settings\.$/);
 
   vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
   const late = await start();
   await vi.advanceTimersByTimeAsync(900_000); // the device code's life
   vi.useRealTimers();

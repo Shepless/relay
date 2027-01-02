@@ -101,7 +101,7 @@ const clickLine = (line: number, shiftKey = false) => act(() => void find(`[role
 const fields = (label: string) => all('label').filter((each) => each.firstElementChild?.textContent === label).map((each) => find('input, textarea, [role="combobox"]', each));
 // cancelable like a browser keydown, so a Radix layer's preventDefault is seen by later listeners
 const press = (element: HTMLElement, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
-afterEach(() => { document.body.innerHTML = ''; window.location.hash = ''; delete (window as { matchMedia?: unknown }).matchMedia; });
+afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ''; window.location.hash = ''; delete (window as { matchMedia?: unknown }).matchMedia; });
 
 /** Runs a `⋯` menu item the way a keyboard does (Radix opens a menu on Enter, never on a bare click). */
 const more = () => find('[aria-label^="More preview actions"]');

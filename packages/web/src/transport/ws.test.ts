@@ -1,5 +1,5 @@
 import type { RunId, SessionId } from '@relay-v3/contract';
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import type { FrameScheduler } from './raf-batcher';
 import { browserWire, RelaySocket, type StreamChunk } from './ws';
 
@@ -7,6 +7,11 @@ const LINGER_MS = 5 * 60_000;
 const CONNECT_TIMEOUT_MS = 8_000;
 /** The liveness waits: the reply to a wake's ping, a quiet spell, the reply to its ping. */
 const LIVENESS_MS = new Set([2_500, 35_000, 5_000]);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 /**
  * A socket on a fake wire: what it sends lands in `sent`; `say` delivers a server message on the latest connection;
@@ -471,8 +476,6 @@ test('the browser wire reports a closing socket closed when a send finds it so a
   vi.advanceTimersByTime(1_000);
   listeners.get('close')?.({ code: 1006 });
   expect(closed).toHaveBeenCalledTimes(1);
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
 });
 
 /** Where a chat stream resumes (`after`) once its connection is lost having received `deltas` of items. */

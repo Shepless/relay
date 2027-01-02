@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { firstSliceCommit } from '../pipeline/assembled.fixture';
 import { addSlice, drive, idleMergeQueue, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
-import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
+import { addOrigin, cloneAs, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import { serializePublication } from './milestone-branch';
 import { runCommand, type RunCommand } from './github';
 import { liveAdapters, type LiveDeps } from '../pipeline/adapters';
@@ -597,10 +597,7 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   let existing = false;
   let autoReply: { ok: true; stdout: string } | { ok: false; reason: string } = { ok: true, stdout: '' };
   // GitHub's squash merge, as another clone pushing its result to origin's main.
-  const github = join(repo.root, 'github');
-  sh(repo.root, 'clone', '--quiet', origin, github);
-  sh(github, 'config', 'user.name', 'GitHub');
-  sh(github, 'config', 'user.email', 'github@relay.invalid');
+  const github = cloneAs(repo.root, origin, 'github', 'GitHub');
   const fileByPull = { 9: 'c', 10: 'e', 11: 'f' };
   let number: keyof typeof fileByPull = 9;
   const { run: githubRun, calls } = fakeGitHub((args) => {
@@ -762,10 +759,7 @@ test('pull_request mode rebases a build onto origin/main, re-tests it, and gives
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'shared.txt': 'one\nTWO\nthree\n' } });
   // Someone else's work reaches origin/main only: the local main stays behind it.
-  const other = join(repo.root, 'other');
-  sh(repo.root, 'clone', '--quiet', origin, other);
-  sh(other, 'config', 'user.name', 'Other');
-  sh(other, 'config', 'user.email', 'other@relay.invalid');
+  const other = cloneAs(repo.root, origin, 'other', 'Other');
   commit(other, { 'shared.txt': 'one\nOTHER\nthree\n' }, 'theirs');
   sh(other, 'push', '--quiet', 'origin', 'main');
 

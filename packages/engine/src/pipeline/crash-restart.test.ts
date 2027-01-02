@@ -478,7 +478,7 @@ test('milestone-guard-reconcile: restart catches up a moved target without publi
   }
 });
 
-test('spawnRunner kills detached process groups with SIGKILL escalation and coordinator.recover() reaps active_processes before reconcileAfterRestart', async () => {
+test('spawnRunner kills detached process groups with SIGKILL escalation and coordinator.recover() reaps active_processes before reconcileAfterRestart', async ({ onTestFinished }) => {
   // 1. A runner that ignores SIGTERM is still killed via SIGKILL escalation along with its background grandchild.
   const trapped = await spawnGroupWithChild(true);
   const exited = new Promise<void>((resolve) => trapped.child.once('exit', () => resolve()));
@@ -505,9 +505,12 @@ test('spawnRunner kills detached process groups with SIGKILL escalation and coor
       VALUES (${leaderTraps.pid}, 'runner', 'd-orphan', NULL, 'sh -c trap', 1),
              (${grandchildTraps.pid}, 'runner', 'd-orphan', NULL, 'sh -c grandchild', 1);`);
   const worktrees = new Worktrees(conn, { repoDir: folder, mainBranch: 'main', worktreeRoot: join(folder, 'wt') });
+  // Many watchdog intervals pass on a fake clock before `recover`: a watchdog already running would time the dispatch out.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  onTestFinished(() => void vi.useRealTimers());
   const coordinator = recoveryCoordinator(conn, worktrees);
 
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-orphan'").get()).toEqual({ outcome: null });
 
   await coordinator.recover();

@@ -26,8 +26,11 @@ export function commit(dir: string, files: Record<string, string>, message = 'ch
     writeFileSync(join(dir, name), body);
   }
   sh(dir, 'add', '-A');
-  sh(dir, 'commit', '--quiet', '-m', message);
-  return sh(dir, 'rev-parse', 'HEAD');
+  // `commit` names what it made (`[main <sha>] message`), in full with this setting, sparing a `rev-parse`.
+  const made = sh(dir, '-c', 'core.abbrev=40', 'commit', '-m', message);
+  const tip = /^\[.*? ([0-9a-f]{40})\]/.exec(made)?.[1];
+  if (!tip) throw new Error(`git commit printed no commit id: ${made}`);
+  return tip;
 }
 
 export const read = (dir: string, name: string): string | null =>
@@ -48,10 +51,10 @@ function isolateGitConfig(): () => void {
   };
 }
 
-const starters: { seeded?: string; empty?: string } = {};
+const starters: { seeded?: string; empty?: string; bare?: string } = {};
 
 /** Builds a starter repository once per worker process, deleted when the process exits. */
-function buildStarter(slot: 'seeded' | 'empty', setup: (repo: string) => void): string {
+function buildStarter(slot: keyof typeof starters, setup: (repo: string) => void): string {
   const cached = starters[slot];
   if (cached) return cached;
   const restore = isolateGitConfig();
@@ -105,10 +108,17 @@ export function testWorktrees(conn: SqlConnection, root: string, repo: string, i
 
 type CommandResult = Awaited<ReturnType<RunCommand>>;
 
+/** Clones `origin` into `root`'s new folder `name`, committing there as `author`, and returns the folder. */
+export function cloneAs(root: string, origin: string, name: string, author: string, ...options: string[]): string {
+  const clone = join(root, name);
+  sh(root, 'clone', '--quiet', '-c', `user.name=${author}`, '-c', `user.email=${name}@relay.invalid`, ...options, origin, clone);
+  return clone;
+}
+
 /** A bare `origin` for the repository, holding its `main`. */
 export function addOrigin(root: string, repo: string): string {
   const origin = join(root, 'origin.git');
-  sh(root, 'init', '--bare', '--quiet', '-b', 'main', origin);
+  cpSync(buildStarter('bare', (bare) => void sh(bare, 'init', '--bare', '--quiet', '-b', 'main')), origin, { recursive: true });
   sh(repo, 'remote', 'add', 'origin', origin);
   sh(repo, 'push', '--quiet', 'origin', 'main');
   return origin;
@@ -116,10 +126,7 @@ export function addOrigin(root: string, repo: string): string {
 
 /** Another person pushes a commit on top of `origin`'s `branch`, then the repository fetches it (unless `fetch` is false). Returns that commit. */
 export function colleaguePush(root: string, repo: string, origin: string, branch: string, fetch = true): string {
-  const clone = join(root, 'colleague');
-  sh(root, 'clone', '--quiet', '--branch', branch, origin, clone);
-  sh(clone, 'config', 'user.name', 'Colleague');
-  sh(clone, 'config', 'user.email', 'colleague@relay.invalid');
+  const clone = cloneAs(root, origin, 'colleague', 'Colleague', '--branch', branch);
   const tip = commit(clone, { 'theirs.txt': 'theirs' }, 'colleague work');
   sh(clone, 'push', '--quiet', 'origin', branch);
   if (fetch) sh(repo, 'fetch', '--quiet', 'origin');
