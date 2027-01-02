@@ -11,6 +11,8 @@ export interface ProjectCheck {
   /** A POSIX folder relative to the repository root: `.` for the root itself, else e.g. `game` or `ticket fetcher`. */
   readonly cwd: string;
   readonly command: string;
+  /** A short label a workflow step can pick this check by. Absent: unnamed. Several checks may share one. */
+  readonly name?: string;
 }
 
 const ROOT = '.';
@@ -18,6 +20,19 @@ const ROOT = '.';
 export interface ProjectCheckInput {
   readonly cwd?: string | null | undefined;
   readonly command: string;
+  readonly name?: string | null | undefined;
+}
+
+const CHECK_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+type NameResult = { readonly ok: true; readonly name: string | null } | { readonly ok: false; readonly reason: string };
+
+/** A check name trimmed and lowercased, or null for none (left out, null or blank). */
+export function normalizeCheckName(raw: string | null | undefined): NameResult {
+  const name = (raw ?? '').trim().toLowerCase();
+  if (name === '') return { ok: true, name: null };
+  if (!CHECK_NAME.test(name)) return { ok: false, reason: 'A check name is up to 32 letters, digits, "-" or "_", starting with a letter or digit' };
+  return { ok: true, name };
 }
 
 type CwdResult = { readonly ok: true; readonly cwd: string } | { readonly ok: false; readonly reason: string };
@@ -38,7 +53,7 @@ export function normalizeCheckCwd(raw: string | null | undefined): CwdResult {
   return { ok: true, cwd: kept.length === 0 ? ROOT : kept.join('/') };
 }
 
-/** The ordered checks `inputs` name, each folder and command normalized; refused when over `MAX_PROJECT_CHECKS`, empty or repeated. */
+/** The ordered checks `inputs` name, each folder, command and name normalized; refused when over `MAX_PROJECT_CHECKS`, empty or repeated. */
 export function normalizeProjectChecks(inputs: readonly ProjectCheckInput[]): { readonly ok: true; readonly checks: ProjectCheck[] } | { readonly ok: false; readonly reason: string } {
   if (inputs.length > MAX_PROJECT_CHECKS) return { ok: false, reason: `A project has at most ${MAX_PROJECT_CHECKS} checks` };
   const checks: ProjectCheck[] = [];
@@ -48,7 +63,9 @@ export function normalizeProjectChecks(inputs: readonly ProjectCheckInput[]): { 
     if (!folder.ok) return folder;
     const command = input.command.trim();
     if (command === '') return { ok: false, reason: 'A check needs a command' };
-    const check = { cwd: folder.cwd, command };
+    const label = normalizeCheckName(input.name);
+    if (!label.ok) return label;
+    const check = { cwd: folder.cwd, command, ...(label.name === null ? {} : { name: label.name }) };
     const key = JSON.stringify([check.cwd, check.command]);
     if (seen.has(key)) return { ok: false, reason: `The check ${formatCheckLabel(check)} is listed twice` };
     seen.add(key);
@@ -60,6 +77,14 @@ export function normalizeProjectChecks(inputs: readonly ProjectCheckInput[]): { 
 /** A check as shown: its command alone at the repository root, else `folder: command`. */
 export function formatCheckLabel(check: ProjectCheck): string {
   return check.cwd === ROOT ? check.command : `${check.cwd}: ${check.command}`;
+}
+
+/** The checks a step runs, in their own order: all of them when it names none, else those carrying one of `checkNames`. */
+export function selectProjectChecks(checks: readonly ProjectCheck[], checkNames?: readonly string[]): readonly ProjectCheck[] {
+  if (checkNames === undefined || checkNames.length === 0) return checks;
+  const key = (name: string): string => name.trim().toLowerCase();
+  const wanted = new Set(checkNames.map(key));
+  return checks.filter((check) => check.name !== undefined && wanted.has(key(check.name)));
 }
 
 export interface DiffCheckSelection {

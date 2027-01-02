@@ -8,7 +8,7 @@ export { compareSemver, formatSemver, isNewerVersion, parseSemver, type Semver }
 export { normalizeImage, normalizeRegistry } from './registry';
 export {
   concurrencyHints, isProjectFolder, MONOREPO_FOLDERS, formatCheckLabel, MAX_PROJECT_CHECKS, normalizeCheckCwd,
-  normalizeProjectChecks, selectChecksForDiff, type ProjectCheck,
+  normalizeCheckName, normalizeProjectChecks, selectChecksForDiff, selectProjectChecks, type ProjectCheck,
 } from './checks';
 export * from './pipeline';
 export * from './work';

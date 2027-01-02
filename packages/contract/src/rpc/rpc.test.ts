@@ -1247,3 +1247,11 @@ test('M106: pipeline.tests sets an ordered list of checks or the legacy command,
   expect(output.safeParse(answer).ok).toBe(true);
   expect(output.safeParse({ ...answer, checks: [], command: 'npm test' }).ok).toBe(true);
 });
+
+test('pipeline.tests takes and answers an optional name per check', () => {
+  const { input, output } = RPC_CATALOG['pipeline.tests'];
+  const checks = [{ command: 'a', name: 'unit' }, { command: 'b', name: null }, { command: 'c' }];
+  expect(input.parse({ op: 'set', checks })).toEqual({ op: 'set', checks });
+  const kept = [{ cwd: '.', command: 'a', name: 'unit' }, { cwd: '.', command: 'c' }];
+  expect(output.parse({ checks: kept, parallel: { enabled: false, collisions: 0 }, command: null, standing: 'unknown' }).checks).toStrictEqual(kept);
+});

@@ -66,7 +66,6 @@ test('all nine built-in workflows validate, and only the delivery ones merge', (
   }
   // a delivery workflow checks inside its merge step, so no built-in one carries a command step
   expect(Object.values(DEFAULT_WORKFLOW_TEMPLATES).filter((each) => each.kind === 'delivery').flatMap((each) => each.steps.filter((s) => s.step_type === 'command'))).toEqual([]);
-  expect(workflowProblems({ ...feature, steps: [...without(feature, 'merge'), step(release, 'verify'), step(feature, 'merge')] })).toEqual(['A delivery workflow checks at its merge step.']);
 });
 
 test('Quick task builds, repairs once and merges without an AI review, without a separate check step', () => {
@@ -190,7 +189,7 @@ test('delivery builds in a worktree and ends in its one merge; thinking never me
     'a delivery workflow builds in a worktree', 'the merge step must be the last step',
   ]);
   expect(workflowProblems({ ...feature, steps: [...without(feature, 'merge'), publish, { ...merge, enabled: false }] })).toEqual([
-    'a delivery workflow needs an enabled merge step', 'a delivery workflow must not publish or gate a release', 'A delivery workflow checks at its merge step.',
+    'a delivery workflow needs an enabled merge step', 'a delivery workflow must not publish or gate a release', 'a delivery workflow command step can only run project checks',
   ]);
   expect(workflowProblems({ ...research, steps: [...research.steps, merge] })).toEqual(['a thinking workflow never merges or publishes']);
   expect(workflowProblems({ ...architecture, steps: [...architecture.steps, step(release, 'release_gate'), step(feature, 'human_gate')] })).toEqual([
@@ -277,4 +276,33 @@ test('parallel rounds number by logical round and lanes by slot, across re-revie
 test('each run numbers its own rounds', () => {
   const rows = ['one', 'two'].map((runId) => ({ runId, stepName: 'build', dispatchId: runId }));
   expect(annotateParallelDispatches(rows).map((row) => row.round)).toEqual([1, 1]);
+});
+
+test('every workflow kind takes a Checks step, which a delivery workflow runs before its merge and only for project checks', () => {
+  const checks = step(release, 'verify');
+  const merge = step(feature, 'merge');
+  const delivery = (...tail: WorkflowStep[]) => workflowProblems({ ...feature, steps: [...without(feature, 'merge'), ...tail] });
+  expect(delivery(checks, merge)).toEqual([]);
+  expect(delivery(merge, checks)).toEqual(['the merge step must be the last step']);
+  expect(delivery({ ...checks, adapter: 'shell' }, merge)).toEqual(['a delivery workflow command step can only run project checks']);
+  expect(workflowProblems({ ...research, steps: [...research.steps, checks] })).toEqual([]);
+  expect(workflowProblems(release)).toEqual([]);
+});
+
+test('only Checks and merge steps pick checks by name, as a non-empty list of different valid names', () => {
+  const merge = step(feature, 'merge');
+  const checks = step(release, 'verify');
+  const withSteps = (...tail: WorkflowStep[]): WorkflowDefinition => ({ ...feature, steps: [...without(feature, 'merge'), ...tail] });
+  const picked = withSteps({ ...checks, checkNames: ['lint'] }, { ...merge, checkNames: ['unit', 'e2e'] });
+  expect(workflowProblems(picked)).toEqual([]);
+  const plain: WorkflowDefinition = { ...picked };
+  delete (plain as { builtIn?: boolean }).builtIn;
+  expect(workflowDefinition.parse(plain).steps.at(-1)?.checkNames).toEqual(['unit', 'e2e']);
+  const toolStep = { step_name: 'merge', step_type: 'merge', enabled: true, models: [], max_retries: 3, adapter: 'merge-queue', checkNames: ['unit'] };
+  expect(validateToolArgs('workflow', { action: 'save', workflow: { slug: 'x', title: 'X', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [toolStep] } })).toBeNull();
+  for (const checkNames of [[], [' '], ['no spaces'], ['a'.repeat(33)], ['lint', ' Lint ']]) {
+    expect(workflowProblemDetails(withSteps({ ...merge, checkNames })).map((found) => found.code), JSON.stringify(checkNames)).toEqual(['check_names_invalid']);
+  }
+  expect(workflowProblems({ ...feature, steps: feature.steps.map((each) => (each.step_name === 'review' ? { ...each, checkNames: ['lint'] } : each)) }))
+    .toEqual(['review: only a Checks or merge step can pick checks by name']);
 });

@@ -25,10 +25,10 @@ import {
   toSlice,
 } from './common';
 
-/** A check as set: the folder it runs in (the repository root when left out) and its command. */
-const projectCheckInput = object({ cwd: optional(nullable(string())), command: name });
-/** A check as kept: its folder relative to the repository (`.` for the root) and its command. */
-const projectCheck = object({ cwd: name, command: name });
+/** A check as set: the folder it runs in (the repository root when left out), its command and an optional short name. */
+const projectCheckInput = object({ cwd: optional(nullable(string())), command: name, name: optional(nullable(string())) });
+/** A check as kept: its folder relative to the repository (`.` for the root), its command and its name, if it has one. */
+const projectCheck = object({ cwd: name, command: name, name: optional(name) });
 
 /** What a step was handed from the one before it, by the role it plays. */
 const DISPATCH_HANDOFF_KINDS = ['plan', 'build_to_review', 'review_to_repair', 'gate_note', 'step_output'] as const;

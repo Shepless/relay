@@ -195,6 +195,7 @@ const workflowStep = obj({
   timeout_ms: { type: ['integer', 'null'], minimum: 1, description: 'Total time in milliseconds. Omit or set to null for no limit.' },
   idle_timeout_ms: int('How long in milliseconds the step may go quiet (omit when none).', 1), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
   checkBeforeMerge: bool('A merge step only: run the project\'s checks before merging. Omit for on.'),
+  checkNames: texts('A Checks or merge step only: run just the project checks with these names. Omit to run all of them.'),
   brief: str(`A model step's playbook: instructions its task carries, at most ${STEP_BRIEF_MAX_CHARS} characters. Omit to keep the saved one; "" clears it.`),
   output: choice(STEP_OUTPUT_KINDS, 'What a model step leaves behind (omit for what its type implies): "verdict" on a review step only.'),
   parallelModels: int('2 or 3 run that many of the top models at once; 1 (default) runs one. Only a review step, or a thinking step that outputs a report, slices or nothing, may use 2 or 3.', 1, 3),
@@ -609,7 +610,10 @@ const ACTION_SETS = {
       testCloudflareDomain: str('A Cloudflare team domain whose Access certs are checked instead of reading the access settings.'),
       testPreviewDomain: str('A preview domain whose wildcard route (https://preview-relay-check.<domain>/__relay_preview_ping) is checked against this Relay server.'),
       checks: list(
-        obj({ command: text('The shell command to run.') }, { cwd: str('The folder it runs in, relative to the repository ("." or left out for the repository root).') }),
+        obj({ command: text('The shell command to run.') }, {
+          cwd: str('The folder it runs in, relative to the repository ("." or left out for the repository root).'),
+          name: strOrNull('A short name workflow steps can pick it by: letters, digits, "-" or "_", at most 32 (left out or null for none).'),
+        }),
         `The project's whole ordered list of checks ("checks": it replaces every saved check, [] clears them, at most ${MAX_PROJECT_CHECKS}); left out, "checks" only reads them.`,
         MAX_PROJECT_CHECKS,
       ),

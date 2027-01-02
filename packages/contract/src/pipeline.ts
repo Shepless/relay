@@ -1,3 +1,5 @@
+import { normalizeCheckName } from './checks';
+
 /** The built-in AI tools, each also the id of its built-in subscription: `claude`, `agy` (Antigravity) or `codex`. */
 export const RUNNERS = ['claude', 'agy', 'codex'] as const;
 export type BuiltInRunner = (typeof RUNNERS)[number];
@@ -96,6 +98,8 @@ export interface WorkflowStep {
   readonly idle_timeout_ms: number | null;
   /** A merge step only: run the project's checks before merging. Absent: true. */
   readonly checkBeforeMerge?: boolean;
+  /** A Checks or merge step only: run just the project checks with these names. Absent: all of them. */
+  readonly checkNames?: readonly string[];
   readonly token_or_cost_cap?: number;
   /** A model step's playbook: extra instructions its task carries. Absent: none. */
   readonly brief?: string;
@@ -269,13 +273,14 @@ export interface MergeActivity { readonly phase: MergePhase; readonly count?: nu
 type StepProblemCode =
   | 'step_name_missing' | 'step_name_reserved' | 'step_type_unknown'
   | 'adapter_forbidden' | 'adapter_missing' | 'models_forbidden' | 'brief_forbidden' | 'output_forbidden' | 'check_forbidden'
+  | 'check_names_forbidden' | 'check_names_invalid'
   | 'models_repeat' | 'brief_blank' | 'output_unknown' | 'output_review_verdict' | 'output_verdict_only_review'
   | 'output_repair_code' | 'parallel_models_invalid' | 'output_code_worktree' | 'output_release_report'
   | 'max_retries_invalid' | 'timeout_invalid' | 'idle_timeout_invalid' | 'cap_invalid';
 
 type WholeProblemCode =
   | 'no_enabled_step' | 'duplicate_step_names' | 'multiple_repair_steps'
-  | 'delivery_needs_worktree' | 'delivery_needs_merge' | 'merge_not_last' | 'delivery_release_step' | 'delivery_check_step'
+  | 'delivery_needs_worktree' | 'delivery_needs_merge' | 'merge_not_last' | 'delivery_release_step' | 'delivery_command_step'
   | 'non_delivery_repair_step' | 'non_delivery_repair_policy'
   | 'thinking_merges_or_publishes' | 'thinking_release_gate'
   | 'release_review_step' | 'release_human_gate' | 'release_worktree' | 'release_merges' | 'release_notes_step' | 'release_publish_count' | 'release_gate_order'
@@ -364,12 +369,28 @@ function routeProblems(step: WorkflowStep, workflow: WorkflowDefinition): Workfl
   ];
 }
 
+/** Picked check names: only where checks run, and a non-empty list of valid, different names. */
+function checkNameProblems(step: WorkflowStep): WorkflowProblem[] {
+  const { checkNames } = step;
+  if (checkNames === undefined) return [];
+  if (step.step_type !== 'merge' && !(step.step_type === 'command' && isAdapter(step, 'project-check'))) {
+    return [stepProblem(step, 'check_names_forbidden', 'only a Checks or merge step can pick checks by name')];
+  }
+  const names = checkNames.map((raw) => {
+    const label = normalizeCheckName(raw);
+    return label.ok ? label.name : null;
+  });
+  const valid = names.length > 0 && !names.includes(null) && new Set(names).size === names.length;
+  return valid ? [] : [stepProblem(step, 'check_names_invalid', 'checkNames must list different, valid check names (omit it to run all checks)')];
+}
+
 function limitProblems(step: WorkflowStep): WorkflowProblem[] {
   const problems: WorkflowProblem[] = [];
   if (!Number.isInteger(step.max_retries) || step.max_retries < 0) problems.push(stepProblem(step, 'max_retries_invalid', 'max_retries must be a whole number of 0 or more'));
   if (!validTimeout(step.timeout_ms)) problems.push(stepProblem(step, 'timeout_invalid', 'timeout_ms must be null or a whole number above 0'));
   if (!validTimeout(step.idle_timeout_ms)) problems.push(stepProblem(step, 'idle_timeout_invalid', 'idle_timeout_ms must be null or a whole number above 0'));
   if (step.checkBeforeMerge !== undefined && step.step_type !== 'merge') problems.push(stepProblem(step, 'check_forbidden', 'only a merge step can check before merging'));
+  problems.push(...checkNameProblems(step));
   if (step.token_or_cost_cap !== undefined && !(Number.isFinite(step.token_or_cost_cap) && step.token_or_cost_cap > 0)) {
     problems.push(stepProblem(step, 'cap_invalid', 'token_or_cost_cap must be a finite number above 0'));
   }
@@ -419,7 +440,9 @@ function deliveryProblems({ steps, usesWorktree }: WorkflowDefinition): Workflow
   if (!workflowMerges({ steps })) problems.push(problem('delivery_needs_merge', 'a delivery workflow needs an enabled merge step'));
   else if (last?.step_type !== 'merge' || steps.filter((step) => step.step_type === 'merge').length > 1) problems.push(problem('merge_not_last', 'the merge step must be the last step'));
   if (steps.some((step) => isAdapter(step, 'release-publish') || isAdapter(step, 'release-gate'))) problems.push(problem('delivery_release_step', 'a delivery workflow must not publish or gate a release'));
-  if (steps.some((step) => step.step_type === 'command')) problems.push(problem('delivery_check_step', 'A delivery workflow checks at its merge step.'));
+  if (steps.some((step) => step.step_type === 'command' && !isAdapter(step, 'project-check'))) {
+    problems.push(problem('delivery_command_step', 'a delivery workflow command step can only run project checks'));
+  }
   return problems;
 }
 

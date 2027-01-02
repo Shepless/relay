@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { formatCheckLabel, MAX_PROJECT_CHECKS, normalizeCheckCwd, normalizeProjectChecks, selectChecksForDiff, type ProjectCheck } from './index';
+import { formatCheckLabel, MAX_PROJECT_CHECKS, normalizeCheckCwd, normalizeProjectChecks, selectChecksForDiff, selectProjectChecks, type ProjectCheck } from './index';
 
 test.each([
   [undefined, '.'], [null, '.'], ['', '.'], ['.', '.'], ['./game/', 'game'], ['ticket fetcher', 'ticket fetcher'], ['a/./b', 'a/b'],
@@ -61,4 +61,19 @@ describe('selectChecksForDiff', () => {
   test('root checks alone cannot scope a diff: every file is shared', () => {
     expect(select([root, { cwd: '.', command: 'other' }], ['a.ts'])).toMatchObject({ reason: 'shared_files' });
   });
+});
+
+test('a check name is optional, trimmed and lowercased; an unnamed check is kept exactly as before', () => {
+  expect(normalizeProjectChecks([{ command: 'a', name: ' Unit-1 ' }, { command: 'b', name: null }, { command: 'c', name: '  ' }, { command: 'd' }])).toStrictEqual({
+    ok: true, checks: [{ cwd: '.', command: 'a', name: 'unit-1' }, { cwd: '.', command: 'b' }, { cwd: '.', command: 'c' }, { cwd: '.', command: 'd' }],
+  });
+  for (const name of ['two words', '-lead', 'a'.repeat(33)]) expect(normalizeProjectChecks([{ command: 'a', name }]).ok, name).toBe(false);
+});
+
+test('a step that names checks runs those, in the project\'s order; one that names none runs them all', () => {
+  const checks: ProjectCheck[] = [{ cwd: '.', command: 'lint', name: 'lint' }, { cwd: '.', command: 'other' }, { cwd: 'web', command: 'test', name: 'unit' }];
+  expect(selectProjectChecks(checks)).toEqual(checks);
+  expect(selectProjectChecks(checks, [])).toEqual(checks);
+  expect(selectProjectChecks(checks, [' Unit ', 'LINT'])).toEqual([checks[0], checks[2]]);
+  expect(selectProjectChecks(checks, ['e2e'])).toEqual([]);
 });
