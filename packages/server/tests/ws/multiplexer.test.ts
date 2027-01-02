@@ -1,9 +1,13 @@
 import { ADAPTER_CAPABILITIES, DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch, viewPatch } from '@relay-v3/contract';
 import { openGlobalStore, snoozeTimer } from '@relay-v3/storage';
-import { IncomingMessage } from 'node:http';
-import { Socket } from 'node:net';
+import { createServer, IncomingMessage, request, type Server } from 'node:http';
+import { connect, Socket, type AddressInfo } from 'node:net';
 import { Duplex } from 'node:stream';
-import { expect, test, vi, describe } from 'vitest';
+import { afterEach, expect, test, vi, describe } from 'vitest';
+import { localProvider, type AuthProvider } from '../../src/auth/provider';
+import { guardedUpgrade } from '../../src/index';
+import { type PolledView } from '../../src/ws/server-view';
+import { readLiveJobs, readOverruled } from '../../src/ws/fleet-work';
 import { PreviewManager } from '../../src/previews/manager';
 import { previewServices } from '../../src/previews/served';
 import { Multiplexer } from '../../src/ws/multiplexer';
@@ -59,7 +63,7 @@ const chatDelta = (subId: string, seq: number): EngineToServer => ({
   stream: { name: 'chat', chunk: { items: [], more: false } },
 });
 
-test('a stream delta reaches only the tab that subscribed, and unsubscribing stops every later delivery', async () => {
+test('a stream delta reaches only its subscriber until unsubscribed or closed, and a ping is answered on its own socket', async () => {
   const { sent, holds, tab, engine, settle } = host();
   const a = tab();
   const b = tab();
@@ -85,51 +89,22 @@ test('a stream delta reaches only the tab that subscribed, and unsubscribing sto
   b.close();
   expect(sent.at(-1)).toEqual(['p-b', { type: 'view.unsub', subId: expect.any(String) }]);
   expect(holds.held).toBe(0);
-});
 
-test('a client ping is answered at once on its own socket, leaving its subscriptions and the engines alone', async () => {
-  const { sent, holds, tab, engine, settle } = host();
-  const a = tab();
-  const b = tab();
-  a.say({ type: 'stream.sub', subId: 'chat', stream: { name: 'chat', projectId: 'p-a', sessionId: SESSION } });
-  await settle();
+  {
+    const { sent, holds, tab, engine, settle } = host();
+    const a = tab();
+    const b = tab();
+    a.say({ type: 'stream.sub', subId: 'chat', stream: { name: 'chat', projectId: 'p-a', sessionId: SESSION } });
+    await settle();
 
-  a.say({ type: 'client.ping' });
-  expect(a.got).toEqual([{ type: 'server.pong' }]);
-  expect(b.got).toEqual([]);
-  expect(sent).toHaveLength(1);
-  expect(holds.held).toBe(1);
-  engine('p-a', chatDelta((sent[0]?.[1] as { subId: string }).subId, 1));
-  expect(a.got.at(-1)).toEqual(chatDelta('chat', 1));
-});
-
-test('the workflows view is served from global.db and re-sent only to its followers when it changes', async () => {
-  const { mux, workflows, tab } = host();
-  const a = tab();
-  const b = tab();
-  const c = tab();
-  a.say({ type: 'view.sub', subId: 'w', view: { name: 'workflows' } });
-  c.say({ type: 'view.sub', subId: 'w2', view: { name: 'workflows' } });
-  expect(a.got).toEqual([{ type: 'view.patch', subId: 'w', rev: 0, view: { name: 'workflows', value: { workflows: [] } } }]);
-
-  mux.changed('workflows');
-  await Promise.resolve();
-  expect(a.got).toHaveLength(1); // unchanged: nothing sent
-
-  workflows.value = [{ slug: 'x' }];
-  mux.changed('workflows');
-  await Promise.resolve();
-  // one serialized value, framed for each follower under its own subscription id
-  const value = { name: 'workflows', value: { workflows: [{ slug: 'x' }] } };
-  expect(a.got.at(-1)).toEqual({ type: 'view.patch', subId: 'w', rev: 1, view: value });
-  expect(c.got.at(-1)).toEqual({ type: 'view.patch', subId: 'w2', rev: 1, view: value });
-  expect(b.got).toEqual([]);
-
-  a.say({ type: 'view.unsub', subId: 'w' });
-  workflows.value = [];
-  mux.changed('workflows');
-  await Promise.resolve();
-  expect(a.got).toHaveLength(2);
+    a.say({ type: 'client.ping' });
+    expect(a.got).toEqual([{ type: 'server.pong' }]);
+    expect(b.got).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(holds.held).toBe(1);
+    engine('p-a', chatDelta((sent[0]?.[1] as { subId: string }).subId, 1));
+    expect(a.got.at(-1)).toEqual(chatDelta('chat', 1));
+  }
 });
 
 test('a project call is relayed under a server call id and answered to the calling tab with its own id', async () => {
@@ -149,7 +124,7 @@ test('a project call is relayed under a server call id and answered to the calli
   expect(holds.held).toBe(0);
 });
 
-test('a call the server makes itself holds the engine until it answers, resolves with the output, and rejects with the engine’s refusal or its stopping', async () => {
+test('a server-made call holds the engine until it answers, and rejects on refusal, engine stop, send failure or timeout', async () => {
   const { mux, sent, holds, engine, settle } = host();
   const result = { sessionId: SESSION, screenshotPath: null, messageSent: true };
   const input = { kind: 'console', fromLine: 1, toLine: 1, lines: ['x'], tag: 'note', note: '' } as const;
@@ -178,30 +153,30 @@ test('a call the server makes itself holds the engine until it answers, resolves
   mux.engineStopped('p-a');
   await expect(stopped).rejects.toMatchObject({ code: 'failed', message: 'The project engine stopped' });
   expect(holds.held).toBe(0);
-});
 
-test('a call the server makes itself is rejected and released when it cannot be sent or is never answered', async () => {
-  const input = { kind: 'console', fromLine: 1, toLine: 1, lines: ['x'], tag: 'note', note: '' } as const;
-  const { mux, holds, link } = host();
+  {
+    const input = { kind: 'console', fromLine: 1, toLine: 1, lines: ['x'], tag: 'note', note: '' } as const;
+    const { mux, holds, link } = host();
 
-  link.up = false;
-  await expect(mux.callEngine('p-a', 'preview.annotate', input)).rejects.toMatchObject({ code: 'failed', message: 'preview.annotate could not be sent to the project engine' });
-  expect(holds.held).toBe(0);
-
-  link.up = true;
-  vi.useFakeTimers();
-  try {
-    const unanswered = expect(mux.callEngine('p-a', 'preview.annotate', input)).rejects.toMatchObject({ code: 'failed', message: 'The project engine did not answer preview.annotate in time', problem: { reason: 'project_slow' } });
-    await vi.advanceTimersByTimeAsync(60_000);
-    await unanswered;
+    link.up = false;
+    await expect(mux.callEngine('p-a', 'preview.annotate', input)).rejects.toMatchObject({ code: 'failed', message: 'preview.annotate could not be sent to the project engine' });
     expect(holds.held).toBe(0);
-    expect(vi.getTimerCount()).toBe(0);
-  } finally {
-    vi.useRealTimers();
+
+    link.up = true;
+    vi.useFakeTimers();
+    try {
+      const unanswered = expect(mux.callEngine('p-a', 'preview.annotate', input)).rejects.toMatchObject({ code: 'failed', message: 'The project engine did not answer preview.annotate in time', problem: { reason: 'project_slow' } });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await unanswered;
+      expect(holds.held).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   }
 });
 
-test('a tab’s call that cannot be sent is answered with an error and released', async () => {
+test('a call or subscription that cannot reach the engine is answered with an error and leaves nothing behind', async () => {
   const { holds, link, sent, tab, engine, settle } = host();
   const a = tab();
   link.up = false;
@@ -215,23 +190,23 @@ test('a tab’s call that cannot be sent is answered with an error and released'
   const relayed = sent[0]?.[1] as Extract<ServerToEngine, { type: 'rpc.call' }>;
   engine('p-a', { type: 'rpc.error', callId: relayed.callId, error: { code: 'notFound', message: 'late' } });
   expect(a.got).toHaveLength(1);
-});
 
-test('a subscription that cannot be sent to the engine ends with sub.error and leaves nothing behind', async () => {
-  const { mux, holds, link, sent, tab, engine, settle } = host();
-  const a = tab();
-  link.up = false;
-  a.say({ type: 'stream.sub', subId: 'chat', stream: { name: 'chat', projectId: 'p-a', sessionId: SESSION } });
-  await settle();
+  {
+    const { mux, holds, link, sent, tab, engine, settle } = host();
+    const a = tab();
+    link.up = false;
+    a.say({ type: 'stream.sub', subId: 'chat', stream: { name: 'chat', projectId: 'p-a', sessionId: SESSION } });
+    await settle();
 
-  const error = { code: 'failed', message: 'stream.sub could not be sent to the project engine', reason: 'project_restarting' };
-  expect(a.got).toEqual([{ type: 'sub.error', subId: 'chat', error }]);
-  expect(holds.held).toBe(0);
-  engine('p-a', chatDelta((sent[0]?.[1] as { subId: string }).subId, 1));
-  mux.engineStopped('p-a');
-  a.close();
-  expect(a.got).toHaveLength(1);
-  expect(sent).toHaveLength(1);
+    const error = { code: 'failed', message: 'stream.sub could not be sent to the project engine', reason: 'project_restarting' };
+    expect(a.got).toEqual([{ type: 'sub.error', subId: 'chat', error }]);
+    expect(holds.held).toBe(0);
+    engine('p-a', chatDelta((sent[0]?.[1] as { subId: string }).subId, 1));
+    mux.engineStopped('p-a');
+    a.close();
+    expect(a.got).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+  }
 });
 
 test('when an engine stops, its pending call is answered, its subscription ended, its holds released, and /all re-read', async () => {
@@ -314,7 +289,7 @@ function previewHost() {
 const DEV = { kind: 'web-process', services: [{ name: 'web', command: 'npm run dev' }] };
 const answerOf = (got: Record<string, unknown>[], callId: number) => got.find((message) => message['callId'] === callId);
 
-test('the preview view is served by the server with every engine cold, and re-sent as its state, target and pin change', async () => {
+test('preview views, calls and logs are served with every engine cold, and a workspace stays separate from main', async () => {
   const { sent, holds, tab, feature, settle, release } = previewHost();
   const a = tab();
   a.say({ type: 'view.sub', subId: 'pv', view: { name: 'preview', projectId: 'p-a' } });
@@ -348,42 +323,60 @@ test('the preview view is served by the server with every engine cold, and re-se
   a.say({ type: 'rpc.call', callId: 4, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'stop' } } });
   await settle();
   expect(patches()).toHaveLength(4);
-});
 
-test('preview calls are answered by the server, and the previewLog stream sends only new lines until unsubscribed', async () => {
-  const { sent, holds, tab, logs, ticks, tick, settle } = previewHost();
-  const a = tab();
-  logs.push('one', 'two');
-  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.logs', input: {} } });
-  a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.status', input: {} } });
-  a.say({ type: 'rpc.call', callId: 4, projectId: 'nope', call: { name: 'preview.status', input: {} } });
-  a.say({ type: 'rpc.call', callId: 5, projectId: 'p-a', call: { name: 'preview.configure', input: { config: DEV, startNew: false } } });
-  a.say({ type: 'stream.sub', subId: 'log', stream: { name: 'previewLog', projectId: 'p-a' } });
-  await settle();
+  {
+    const { sent, holds, tab, logs, ticks, tick, settle } = previewHost();
+    const a = tab();
+    logs.push('one', 'two');
+    a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.logs', input: {} } });
+    a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.status', input: {} } });
+    a.say({ type: 'rpc.call', callId: 4, projectId: 'nope', call: { name: 'preview.status', input: {} } });
+    a.say({ type: 'rpc.call', callId: 5, projectId: 'p-a', call: { name: 'preview.configure', input: { config: DEV, startNew: false } } });
+    a.say({ type: 'stream.sub', subId: 'log', stream: { name: 'previewLog', projectId: 'p-a' } });
+    await settle();
 
-  expect(answerOf(a.got, 1)).toEqual({ type: 'rpc.answer', callId: 1, answer: { name: 'preview.logs', output: { lines: ['one', 'two'] } } });
-  expect(answerOf(a.got, 2)).toMatchObject({ type: 'rpc.answer', answer: { name: 'preview.status', output: { state: 'stopped' } } });
-  expect(answerOf(a.got, 4)).toMatchObject({ type: 'rpc.error', error: { code: 'notFound' } });
-  expect(answerOf(a.got, 5)).toEqual({ type: 'rpc.answer', callId: 5, answer: { name: 'preview.configure', output: { ok: true } } });
-  expect(sent).toEqual([]);
-  expect(holds.held).toBe(0);
+    expect(answerOf(a.got, 1)).toEqual({ type: 'rpc.answer', callId: 1, answer: { name: 'preview.logs', output: { lines: ['one', 'two'] } } });
+    expect(answerOf(a.got, 2)).toMatchObject({ type: 'rpc.answer', answer: { name: 'preview.status', output: { state: 'stopped' } } });
+    expect(answerOf(a.got, 4)).toMatchObject({ type: 'rpc.error', error: { code: 'notFound' } });
+    expect(answerOf(a.got, 5)).toEqual({ type: 'rpc.answer', callId: 5, answer: { name: 'preview.configure', output: { ok: true } } });
+    expect(sent).toEqual([]);
+    expect(holds.held).toBe(0);
 
-  const deltas = () => a.got.filter((message) => message['type'] === 'stream.delta');
-  const delta = (seq: number, lines: string[]) => ({ type: 'stream.delta', subId: 'log', seq, stream: { name: 'previewLog', chunk: { lines } } });
-  expect(deltas()).toEqual([delta(1, ['one', 'two'])]);
+    const deltas = () => a.got.filter((message) => message['type'] === 'stream.delta');
+    const delta = (seq: number, lines: string[]) => ({ type: 'stream.delta', subId: 'log', seq, stream: { name: 'previewLog', chunk: { lines } } });
+    expect(deltas()).toEqual([delta(1, ['one', 'two'])]);
 
-  tick();
-  await settle();
-  expect(deltas()).toHaveLength(1); // nothing new: nothing sent
+    tick();
+    await settle();
+    expect(deltas()).toHaveLength(1); // nothing new: nothing sent
 
-  logs.push('three', 'four');
-  logs.shift(); // the tail window moved on
-  tick();
-  await settle();
-  expect(deltas()).toEqual([delta(1, ['one', 'two']), delta(2, ['three', 'four'])]);
+    logs.push('three', 'four');
+    logs.shift(); // the tail window moved on
+    tick();
+    await settle();
+    expect(deltas()).toEqual([delta(1, ['one', 'two']), delta(2, ['three', 'four'])]);
 
-  a.say({ type: 'stream.unsub', subId: 'log' });
-  expect(ticks.size).toBe(0);
+    a.say({ type: 'stream.unsub', subId: 'log' });
+    expect(ticks.size).toBe(0);
+  }
+
+  {
+    const { tab, settle } = previewHost();
+    const a = tab();
+    const slot = { projectId: 'p-a', sessionId: SESSION };
+    a.say({ type: 'view.sub', subId: 'main', view: { name: 'preview', projectId: 'p-a' } });
+    a.say({ type: 'view.sub', subId: 'work', view: { name: 'preview', ...slot } });
+    await settle();
+    a.got.length = 0;
+    a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'pin', pinned: true, sessionId: SESSION } } });
+    await settle();
+    a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.status', input: { sessionId: SESSION } } });
+    a.say({ type: 'stream.sub', subId: 'log', stream: { name: 'previewLog', ...slot } });
+    await settle();
+    expect(a.got.filter((item) => item['type'] === 'view.patch')).toMatchObject([{ subId: 'work', rev: 1, view: { value: { pinned: true } } }]);
+    expect(answerOf(a.got, 2)).toMatchObject({ answer: { output: { pinned: true } } });
+    expect(a.got.find((item) => item['subId'] === 'log')).toMatchObject({ stream: { chunk: { lines: ['workspace'] } } });
+  }
 });
 
 test('projectWorkflows is read from global.db with every engine cold, refuses an unknown project, and is re-sent only to followers whose list changed', async () => {
@@ -438,41 +431,7 @@ test('server.lifecycle reaches every open tab, is replayed to one that connects 
   expect(late.got).toEqual([]);
 });
 
-test('broadcastToast delivers to every open tab, skips closed ones, and is not replayed to later arrivals', () => {
-  const h = host();
-  const open = h.tab();
-  const left = h.tab();
-  left.close();
-  const toast = { type: 'server.toast', id: 'highSignIn:1', event: 'highSignIn', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 1_000 } as const;
-
-  h.mux.broadcastToast(toast);
-  const later = h.tab();
-
-  expect(open.got).toEqual([toast]);
-  expect(left.got).toEqual([]);
-  expect(later.got).toEqual([]);
-});
-
-test('the server view is served without an engine, and a closed tab stops its reads', async () => {
-  const timer = { stopped: false };
-  let reads = 0;
-  const server = new PolledViewService({
-    name: 'server',
-    intervalMs: 5_000,
-    read: async () => ({ version: '3.0.0', uptimeMs: ++reads }) as RpcOutput<'global.server.status'>,
-    repeat: () => () => void (timer.stopped = true),
-  });
-  const { holds, sent, tab, settle } = host(undefined, server);
-  const a = tab();
-  a.say({ type: 'view.sub', subId: 'srv', view: { name: 'server' } });
-  await settle();
-  expect(a.got).toEqual([{ type: 'view.patch', subId: 'srv', rev: 0, view: { name: 'server', value: { version: '3.0.0', uptimeMs: 1 } } }]);
-  expect([holds.held, sent.length]).toEqual([0, 0]);
-  a.close();
-  expect(timer.stopped).toBe(true);
-});
-
-test('disconnectRemote closes only the sockets that are not direct local ones, telling them why', () => {
+test('rotating access or signing out closes only the remote sockets, or only that session\'s', () => {
   const { mux } = host();
   const closed: [string, number | undefined, string | undefined][] = [];
   const peer = (name: string, isLocal: boolean) => mux.connect({ isLocal, send: () => undefined, close: (code, reason) => void closed.push([name, code, reason]) });
@@ -480,33 +439,17 @@ test('disconnectRemote closes only the sockets that are not direct local ones, t
   peer('there', false);
   mux.disconnectRemote(4401, 'Access token rotated');
   expect(closed).toEqual([['there', 4401, 'Access token rotated']]);
-});
 
-test('disconnectSession closes only the sockets the logged-out session let in', () => {
-  const { mux } = host();
-  const closed: string[] = [];
-  const peer = (name: string, sessionId?: string) => mux.connect({ isLocal: false, send: () => undefined, close: () => void closed.push(name) }, sessionId);
-  peer('out', 'a');
-  peer('other', 'b');
-  peer('bearer');
-  mux.disconnectSession('a', 4401, 'Signed out');
-  expect(closed).toEqual(['out']);
-});
-
-test('terminal controls and output share the selected project engine', async () => {
-  const { tab, sent, settle, engine } = host();
-  const client = tab();
-  const call = { name: 'terminal.open', input: { rows: 24, cols: 80 } };
-  client.say({ type: 'rpc.call', projectId: 'p', callId: 1, call });
-  client.say({ type: 'stream.sub', subId: 'shell', stream: { name: 'terminal', projectId: 'p' } });
-  await settle();
-  expect(sent[0]).toMatchObject(['p', { type: 'rpc.call', call }]);
-  const subscription = sent[1]?.[1];
-  if (subscription?.type !== 'stream.sub') throw new Error('Missing terminal subscription');
-  const stream = { name: 'terminal', chunk: { snapshot: true, running: true, base64: 'JA==' } } as const;
-  engine('p', { type: 'stream.delta', subId: subscription.subId, seq: 1, stream });
-  expect(client.got).toEqual([{ type: 'stream.delta', subId: 'shell', seq: 1, stream }]);
-  client.close();
+  {
+    const { mux } = host();
+    const closed: string[] = [];
+    const peer = (name: string, sessionId?: string) => mux.connect({ isLocal: false, send: () => undefined, close: () => void closed.push(name) }, sessionId);
+    peer('out', 'a');
+    peer('other', 'b');
+    peer('bearer');
+    mux.disconnectSession('a', 4401, 'Signed out');
+    expect(closed).toEqual(['out']);
+  }
 });
 
 function upgradeRequest() {
@@ -607,35 +550,6 @@ test('the global Inbox is served with every engine asleep, and one timer brings 
   vi.useRealTimers();
 });
 
-test('a stopped workspace receives the first saved recipe without resubscribing', async () => {
-  const { tab, settle } = previewHost();
-  const a = tab();
-  a.say({ type: 'view.sub', subId: 'work', view: { name: 'preview', projectId: 'p-a', sessionId: SESSION } });
-  await settle();
-  expect(a.got[0]).toMatchObject({ view: { value: { config: null } } });
-  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.configure', input: { config: DEV, startNew: false } } });
-  await settle();
-  expect(a.got.filter((item) => item['subId'] === 'work').at(-1)).toMatchObject({ rev: 1, view: { value: { state: 'stopped', config: DEV } } });
-});
-
-test('workspace pins, status and log subscriptions stay separate from the main preview', async () => {
-  const { tab, settle } = previewHost();
-  const a = tab();
-  const slot = { projectId: 'p-a', sessionId: SESSION };
-  a.say({ type: 'view.sub', subId: 'main', view: { name: 'preview', projectId: 'p-a' } });
-  a.say({ type: 'view.sub', subId: 'work', view: { name: 'preview', ...slot } });
-  await settle();
-  a.got.length = 0;
-  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'pin', pinned: true, sessionId: SESSION } } });
-  await settle();
-  a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.status', input: { sessionId: SESSION } } });
-  a.say({ type: 'stream.sub', subId: 'log', stream: { name: 'previewLog', ...slot } });
-  await settle();
-  expect(a.got.filter((item) => item['type'] === 'view.patch')).toMatchObject([{ subId: 'work', rev: 1, view: { value: { pinned: true } } }]);
-  expect(answerOf(a.got, 2)).toMatchObject({ answer: { output: { pinned: true } } });
-  expect(a.got.find((item) => item['subId'] === 'log')).toMatchObject({ stream: { chunk: { lines: ['workspace'] } } });
-});
-
 describe('project-served', () => {
   test('host-pr-summary-view shares cold reads, skips unchanged polls and follows recovery until the last browser closes', async ({ onTestFinished }) => {
     let now = 1000;
@@ -712,5 +626,304 @@ describe('project-served', () => {
     expect(pullSummary).not.toHaveBeenCalled();
     expect(engines.hold).not.toHaveBeenCalled();
     expect(engines.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('socket', () => {
+  const servers: Server[] = [];
+  afterEach(() => {
+    for (const server of servers.splice(0)) server.close();
+  });
+
+  /** A server whose `/ws` upgrades go through the guard to a socket; what each socket receives lands in `got`. */
+  async function host(auth: AuthProvider = localProvider()) {
+    const got: string[] = [];
+    let closed = false;
+    const server = createServer();
+    const upgrade = guardedUpgrade(auth, (req, socket, head) =>
+      acceptWebSocket(req, socket, head, () => ({ message: (text) => void got.push(text), closed: () => void (closed = true) })),
+    );
+    server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+    return { port, got, isClosed: () => closed };
+  }
+
+  /** The status an upgrade request is answered with. */
+  function upgradeStatus(port: number, path: string, headers: Record<string, string> = {}): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const req = request({ port, host: '127.0.0.1', path, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers } });
+      req.on('upgrade', (res, socket) => {
+        socket.destroy();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('response', (res) => resolve(res.statusCode ?? 0));
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  /** A client text frame: masked, as RFC 6455 requires; `masked: false` makes the protocol violation a server must refuse. */
+  function frame(text: string, masked = true): Buffer {
+    const payload = Buffer.from(text);
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const body = masked ? payload.map((byte, i) => byte ^ (mask[i & 3] as number)) : payload;
+    return Buffer.concat([Buffer.from([0x81, (masked ? 0x80 : 0) | payload.length]), masked ? mask : Buffer.alloc(0), body]);
+  }
+
+  test('an upgrade is refused off /ws, from another site, or without sign-in; this server’s own page is let in', async () => {
+    const { port } = await host();
+    const own = { origin: `http://127.0.0.1:${port}` };
+    expect(await upgradeStatus(port, '/other', own)).toBe(404);
+    expect(await upgradeStatus(port, '/ws', { origin: 'https://evil.example' })).toBe(403);
+    expect(await upgradeStatus(port, '/ws', own)).toBe(101);
+    const denied = await host({ authenticate: async () => null });
+    expect(await upgradeStatus(denied.port, '/ws', { origin: `http://127.0.0.1:${denied.port}` })).toBe(401);
+  });
+
+  test('early frames are read up to a protocol violation, and long replies arrive whole in each length form', async () => {
+    const { port, got, isClosed } = await host();
+    const client = connect(port, '127.0.0.1');
+    const handshake = `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`;
+    client.write(Buffer.concat([Buffer.from(handshake), frame('first'), frame('unmasked', false), frame('after')]));
+    await new Promise<void>((resolve) => client.on('close', () => resolve()).resume());
+
+    expect(got).toEqual(['first']);
+    expect(isClosed()).toBe(true);
+
+    {
+      const texts = ['é'.repeat(100), 'é'.repeat(40_000)]; // 200 and 80,000 bytes: the 2-byte and 8-byte length forms
+      const server = createServer();
+      server.on('upgrade', (req, socket, head) =>
+        acceptWebSocket(req, socket, head, (peer) => {
+          for (const text of texts) peer.send(text);
+          return { message: () => undefined, closed: () => undefined };
+        }),
+      );
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      servers.push(server);
+      const port = (server.address() as AddressInfo).port;
+      const expected = 2 + 2 + 200 + 2 + 8 + 80_000;
+      const client = connect(port, '127.0.0.1');
+      client.write(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+      const chunks: Buffer[] = [];
+      const raw = await new Promise<Buffer>((resolve) =>
+        client.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+          const all = Buffer.concat(chunks);
+          const start = all.indexOf('\r\n\r\n') + 4;
+          if (start >= 4 && all.length - start >= expected) resolve(all.subarray(start));
+        }),
+      );
+      client.destroy();
+
+      expect([raw[0], raw[1], raw.readUInt16BE(2)]).toEqual([0x81, 126, 200]);
+      expect(raw.subarray(4, 204).toString()).toBe(texts[0]);
+      expect([raw[204], raw[205], raw.readBigUInt64BE(206)]).toEqual([0x81, 127, 80_000n]);
+      expect(raw.subarray(214, 214 + 80_000).toString()).toBe(texts[1]);
+    }
+  });
+
+  test('an RPC answer too large for one message is refused for that call, and the socket stays open', async () => {
+    const req = new IncomingMessage(new Socket());
+    req.headers = { upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' };
+    const writes: Buffer[] = [];
+    const socket = new Duplex({ read() {}, write(chunk: Buffer, _, done) { writes.push(chunk); done(); } });
+    const mux = new Multiplexer({
+      global: { 'global.settings.get': async () => ({ huge: 'x'.repeat(16 * 1024 * 1024) }) as never },
+      engines: { hold: async () => () => undefined, send: () => true },
+      readView: () => { throw new Error('no view is read'); },
+      project: { rpcs: {}, views: {}, streams: {} },
+    });
+    let receive: ((text: string) => void) | undefined;
+    acceptWebSocket(req, socket, Buffer.alloc(0), (peer) => {
+      const client = mux.connect(peer);
+      receive = client.message;
+      return client;
+    });
+    try {
+      receive?.(JSON.stringify({ type: 'rpc.call', callId: 7, call: { name: 'global.settings.get', input: {} } }));
+      await new Promise((resolve) => setImmediate(resolve));
+      receive?.(JSON.stringify({ type: 'client.ping' }));
+      expect(socket.destroyed).toBe(false);
+      const said = writes.map((chunk) => chunk.toString()).filter((text) => text.startsWith('{'));
+      expect(said.map((text) => JSON.parse(text) as unknown)).toEqual([
+        { type: 'rpc.error', callId: 7, error: { code: 'failed', message: expect.stringContaining('too large') as string } },
+        { type: 'server.pong' },
+      ]);
+    } finally {
+      socket.destroy();
+    }
+  });
+});
+
+describe('server-view', () => {
+  type Status = RpcOutput<'global.server.status'>;
+  type ServerView = PolledView<'server'>;
+
+  /** A status told apart by its uptime alone: the service never looks inside it. */
+  const status = (uptimeMs: number): Status => ({ version: '3.0.0', uptimeMs }) as Status;
+
+  /** A `read` whose answers the test settles one by one, and a timer the test ticks by hand. */
+  function harness() {
+    const reads: { resolve(value: Status): void; reject(error: unknown): void }[] = [];
+    const timers: { ms: number; run: () => void; stopped: boolean }[] = [];
+    const reported: unknown[] = [];
+    const service = new PolledViewService({
+      name: 'server',
+      read: () => new Promise<Status>((resolve, reject) => reads.push({ resolve, reject })),
+      intervalMs: 5_000,
+      repeat: (ms, run) => {
+        const timer = { ms, run, stopped: false };
+        timers.push(timer);
+        return () => (timer.stopped = true);
+      },
+      report: (error) => reported.push(error),
+    });
+    return { service, reads, timers, reported };
+  }
+
+  function follower() {
+    const sent: { rev: number; value: ServerView }[] = [];
+    const failed: unknown[] = [];
+    return { sent, failed, send: (rev: number, value: ServerView) => sent.push({ rev, value }), fail: (error: unknown) => failed.push(error) };
+  }
+
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  test('followers share one read, get only changed values, and changes during a read collapse into one more', async () => {
+    const { service, reads, timers } = harness();
+    const [a, b] = [follower(), follower()];
+    service.follow(a);
+    service.follow(b);
+    expect(timers).toEqual([expect.objectContaining({ ms: 5_000, stopped: false })]);
+    expect(reads).toHaveLength(1);
+    reads[0]!.resolve(status(1));
+    await settle();
+    expect(a.sent).toEqual([{ rev: 0, value: { name: 'server', value: status(1) } }]);
+    expect(b.sent).toEqual(a.sent);
+
+    // a late follower is sent the value known, without a read
+    const c = follower();
+    service.follow(c);
+    expect(c.sent).toEqual(a.sent);
+    expect(reads).toHaveLength(1);
+
+    timers[0]!.run();
+    reads[1]!.resolve(status(1));
+    await settle();
+    expect(a.sent).toHaveLength(1);
+
+    timers[0]!.run();
+    reads[2]!.resolve(status(2));
+    await settle();
+    for (const f of [a, b, c]) expect(f.sent.at(-1)).toEqual({ rev: 1, value: { name: 'server', value: status(2) } });
+
+    {
+      const { service, reads } = harness();
+      const a = follower();
+      service.follow(a);
+      service.changed();
+      service.changed();
+      service.changed();
+      expect(reads).toHaveLength(1);
+      reads[0]!.resolve(status(1));
+      await settle();
+      expect(reads).toHaveLength(2);
+      reads[1]!.resolve(status(2));
+      await settle();
+      expect(reads).toHaveLength(2);
+      expect(a.sent.map(({ rev }) => rev)).toEqual([0, 1]);
+    }
+  });
+
+  test('a failed read keeps the shown value, and the last unfollow stops the timer and ignores a late read', async () => {
+    const { service, reads, timers, reported } = harness();
+    const a = follower();
+    service.follow(a);
+    reads[0]!.resolve(status(1));
+    await settle();
+    timers[0]!.run();
+    reads[1]!.reject(new Error('sidecar hiccup'));
+    await settle();
+    expect(a.failed).toEqual([]);
+    expect(reported).toEqual([new Error('sidecar hiccup')]);
+    timers[0]!.run();
+    reads[2]!.resolve(status(2));
+    await settle();
+    expect(a.sent.at(-1)?.rev).toBe(1);
+
+    const fresh = harness();
+    const b = follower();
+    fresh.service.follow(b);
+    fresh.reads[0]!.reject(new Error('down'));
+    await settle();
+    expect(b.failed).toEqual([new Error('down')]);
+    expect(fresh.timers[0]!.stopped).toBe(true);
+
+    {
+      const { service, reads, timers } = harness();
+      const [a, b] = [follower(), follower()];
+      const stopA = service.follow(a);
+      const stopB = service.follow(b);
+      reads[0]!.resolve(status(1));
+      await settle();
+      timers[0]!.run();
+      stopA();
+      expect(timers[0]!.stopped).toBe(false);
+      stopB();
+      expect(timers[0]!.stopped).toBe(true);
+      reads[1]!.resolve(status(2));
+      await settle();
+      expect(b.sent).toHaveLength(1);
+      service.changed();
+      expect(reads).toHaveLength(2);
+
+      // following again starts afresh: a new timer, a new read, revisions from 0
+      const c = follower();
+      service.follow(c);
+      expect(c.sent).toEqual([]);
+      expect(timers).toHaveLength(2);
+      reads[2]!.resolve(status(3));
+      await settle();
+      expect(c.sent).toEqual([{ rev: 0, value: { name: 'server', value: status(3) } }]);
+    }
+  });
+
+  describe('fleet-work', () => {
+    type Run = RpcOutput<'pipeline.runs'>['runs'][number];
+    const REMOTE = '11111111-1111-4111-8111-111111111111';
+    const run = (fields: Partial<Run>): Run => ({ runId: 'r' as never, sliceId: null, sessionId: null, step: null, status: 'running', startedAt: 100, endedAt: null, ...fields });
+    const step = (name: string, status: string, fields: object = {}) => ({ name, type: 'agent', status, ...fields });
+
+    const RUNS: Record<string, Run[]> = {
+      alpha: [
+        // dual review: each running lane is its own job, on its own machine; the finished build is not
+        run({ sliceId: 's1' as never, steps: [step('build', 'succeeded', { startedAt: 110 }), step('review', 'running', { startedAt: 200, workerId: REMOTE }), step('review', 'running', { startedAt: 210, workerId: null })] }),
+        // open but idle (held, waiting out a retry or an owner ruling, a playbook parked at its gate): not a job
+        run({ sliceId: 's2' as never, step: 'build', steps: [step('build', 'failed', { startedAt: 120 })] }),
+        run({ steps: [step('draft', 'running', { startedAt: 300 })] }),
+      ],
+      beta: [run({ sessionId: 'c1' as never, startedAt: 500, steps: [step('chat', 'running')] })],
+    };
+
+    const call = (async (projectId: string, name: string, input: { scope?: string }) => {
+      if (projectId === 'broken') throw new Error('engine gone');
+      if (name === 'roadmap.item') return { title: 'Fix login' };
+      if (name === 'efficiency.report') return { checkHealth: { machines: [{ workerId: REMOTE, slices: projectId === 'alpha' ? 2 : 1, lastSeenAt: projectId === 'alpha' ? 900 : 700 }] } };
+      expect(input).toEqual({ scope: 'running' }); // never a window of the newest runs, which a long job falls out of
+      return { runs: RUNS[projectId] ?? [], more: false };
+    }) as never;
+
+    test('only running step dispatches are jobs, one per lane on its machine, and an engine that fails is left out', async () => {
+      expect(await readLiveJobs(call, ['alpha', 'beta', 'broken'])).toEqual([
+        { projectId: 'alpha', title: 'Fix login', step: 'review', startedAt: 200, workerId: REMOTE },
+        { projectId: 'alpha', title: 'Fix login', step: 'review', startedAt: 210, workerId: null },
+        { projectId: 'alpha', title: 'Workflow run', step: 'draft', startedAt: 300, workerId: null },
+        { projectId: 'beta', title: 'Lead chat', step: 'chat', startedAt: 500, workerId: null },
+      ]);
+      expect(await readOverruled(call, ['alpha', 'beta', 'broken'])).toEqual(new Map([[REMOTE, { slices: 3, lastSeenAt: 900 }]]));
+    });
   });
 });

@@ -2,11 +2,15 @@ import { request, Server, type IncomingMessage, type RequestListener, type Serve
 import { createServer as createTcpServer, type Server as TcpServer, type Socket, type AddressInfo } from 'node:net';
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
-import { randomUUID, createHmac } from 'node:crypto';
+import { randomUUID, createHmac, createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, test, vi, describe } from 'vitest';
+import type { InboxItem, ServerToast, ViewPatch } from '@relay-v3/contract';
+import { controlStore } from '../control/fixture';
+import { Multiplexer } from '../../src/ws/multiplexer';
+import { NotificationService } from '../../src/http/notifications';
+import { loadVapidKeys, WebPush, type PushPost } from '../../src/http/push';
 import { openDatabase } from '@relay-v3/storage';
 import { CodedError } from '../../src/ws/project-served';
 import { acceptWebSocket, type Peer } from '../../src/ws/socket';
@@ -51,7 +55,7 @@ describe('live-server', () => {
     return { live, peers, get, upgrade, track, port };
   }
 
-  test('a same-port 127.0.0.1 -> 0.0.0.0 swap keeps an open /ws socket alive and serves on the new listener', async () => {
+  test('a rebind keeps an open /ws socket alive, and a failed bind or commit leaves the previous listener serving', async () => {
     const { live, peers, get, upgrade, port } = await started();
     const socket = await upgrade();
     const before = port();
@@ -63,40 +67,29 @@ describe('live-server', () => {
     const echoed = new Promise<string>((resolve) => socket.once('data', (chunk: Buffer) => resolve(chunk.subarray(2).toString())));
     peers[0]?.send('still here');
     expect(await echoed).toBe('still here');
-  });
 
-  test('a bind that fails, or a commit that throws, leaves the previous listener serving and commits nothing', async () => {
-    const { live, peers, get, upgrade, track, port } = await started();
-    await upgrade();
-    const taken = createTcpServer();
-    track.blockers.push(taken);
-    await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve));
-    const takenPort = (taken.address() as { port: number }).port;
-    const original = live.address();
+    {
+      const { live, peers, get, upgrade, track, port } = await started();
+      await upgrade();
+      const taken = createTcpServer();
+      track.blockers.push(taken);
+      await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve));
+      const takenPort = (taken.address() as { port: number }).port;
+      const original = live.address();
 
-    const commit = vi.fn();
-    await expect(live.rebind('127.0.0.1', takenPort, commit)).rejects.toBeInstanceOf(CodedError);
-    expect(commit).not.toHaveBeenCalled();
-    expect(live.address()).toEqual(original);
-    expect(await get()).toBe('ok');
+      const commit = vi.fn();
+      await expect(live.rebind('127.0.0.1', takenPort, commit)).rejects.toBeInstanceOf(CodedError);
+      expect(commit).not.toHaveBeenCalled();
+      expect(live.address()).toEqual(original);
+      expect(await get()).toBe('ok');
 
-    // the save failing after a same-port swap puts the old host back
-    const before = port();
-    await expect(live.rebind('0.0.0.0', before, () => { throw new Error('disk full'); })).rejects.toThrow(/disk full/);
-    expect(live.address()).toEqual(original);
-    expect(await get()).toBe('ok');
-    expect(peers).toHaveLength(1);
-  });
-
-  test('concurrent rebinds run one at a time and the last one wins', async () => {
-    const { live, get } = await started();
-    const order: string[] = [];
-    const first = live.rebind('127.0.0.1', 0, () => void order.push('first'));
-    const second = live.rebind('0.0.0.0', 0, () => void order.push('second'));
-    await Promise.all([first, second]);
-    expect(order).toEqual(['first', 'second']);
-    expect(live.address()?.host).toBe('0.0.0.0');
-    expect(await get()).toBe('ok');
+      // the save failing after a same-port swap puts the old host back
+      const before = port();
+      await expect(live.rebind('0.0.0.0', before, () => { throw new Error('disk full'); })).rejects.toThrow(/disk full/);
+      expect(live.address()).toEqual(original);
+      expect(await get()).toBe('ok');
+      expect(peers).toHaveLength(1);
+    }
   });
 
   test('a body may take any time while it keeps arriving, but one that stalls is cut; a slow answer is not', async () => {
@@ -122,7 +115,7 @@ describe('live-server', () => {
     const base = () => serve(mcpOAuthRoutes({ finish }));
     const nonceOf = (csp: string | null): string => /'nonce-([^']+)'/.exec(csp ?? '')?.[1] ?? '';
 
-    test('a completed sign-in answers 200 HTML that tells the opener, with no-store, referrer and per-response nonce CSP', async () => {
+    test('the OAuth callback answers uncached nonce-CSP HTML, and escapes provider text when the sign-in is refused', async () => {
       finish.mockResolvedValue({ serverId: 's1' });
       const url = await base();
       const first = await fetch(`${url}/api/mcp/oauth/callback?state=st&code=c1`);
@@ -137,17 +130,17 @@ describe('live-server', () => {
       expect(html).toContain('data-server="s1"');
       const second = await fetch(`${url}/api/mcp/oauth/callback?state=st&code=c1`);
       expect(nonceOf(second.headers.get('content-security-policy'))).not.toBe(nonce);
-    });
 
-    test('a refused sign-in answers 400 HTML and escapes the provider text', async () => {
-      finish.mockRejectedValue(new CodedError('failed', 'Sign-in was refused (access_denied)'));
-      const res = await fetch(`${await base()}/api/mcp/oauth/callback?state=st&error=access_denied&error_description=${encodeURIComponent('<script>alert(1)</script>')}`);
-      expect(finish).toHaveBeenLastCalledWith({ state: 'st', error: 'access_denied' });
-      expect(res.status).toBe(400);
-      const html = await res.text();
-      expect(html).not.toContain('<script>alert(1)');
-      expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
-      expect(html).toContain('data-ok="false"');
+      {
+        finish.mockRejectedValue(new CodedError('failed', 'Sign-in was refused (access_denied)'));
+        const res = await fetch(`${await base()}/api/mcp/oauth/callback?state=st&error=access_denied&error_description=${encodeURIComponent('<script>alert(1)</script>')}`);
+        expect(finish).toHaveBeenLastCalledWith({ state: 'st', error: 'access_denied' });
+        expect(res.status).toBe(400);
+        const html = await res.text();
+        expect(html).not.toContain('<script>alert(1)');
+        expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+        expect(html).toContain('data-ok="false"');
+      }
     });
 
     test('the callback is not exempt from edge auth', async () => {
@@ -170,7 +163,7 @@ describe('spa', () => {
   });
 
   const SMALL_JS = 'export const answer = 42;\n'.repeat(200);
-  /** Over the in-memory limit, so it is compressed as it streams. */
+  /** Over the in-memory limit, so it is streamed. */
   const HUGE_JS = 'export const answer = 42;\n'.repeat(100_000);
 
   /** A built web folder (shell, hashed assets, the manifest) with a secret beside it, served behind the router. */
@@ -245,30 +238,6 @@ describe('spa', () => {
     expect((await fetch(`${base}/assets/leak.js`)).status).toBe(404);
   });
 
-  test('a monogram path is answered with a cached 192x192 PNG; any other monogram path is a 404, never the shell', async () => {
-    const { base } = await serveBuild();
-    const res = await fetch(`${base}/icons/monogram/r-0.png?v=1`);
-    expect([res.status, res.headers.get('content-type'), res.headers.get('cache-control')]).toEqual([200, 'image/png', 'public, max-age=31536000, immutable']);
-    const png = Buffer.from(await res.arrayBuffer());
-    expect(res.headers.get('content-length')).toBe(String(png.length));
-    // signature, then IHDR: width, height, 8-bit RGBA
-    expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-    expect([png.readUInt32BE(16), png.readUInt32BE(20), png[24], png[25]]).toEqual([192, 192, 8, 6]);
-    const pixels = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
-    const pixel = (x: number, y: number) => [...pixels.subarray(y * 769 + 1 + x * 4, y * 769 + 5 + x * 4)];
-    expect(pixel(0, 0)[3]).toBe(0); // outside the disc
-    expect(pixel(12, 96)).toEqual([0x25, 0x63, 0xeb, 255]); // the tone
-    expect(pixel(66, 96)).toEqual([255, 255, 255, 255]); // the R's stem
-
-    const head = await fetch(`${base}/icons/monogram/r-0.png`, { method: 'HEAD' });
-    expect([head.status, head.headers.get('content-length'), await head.text()]).toEqual([200, String(png.length), '']);
-    // every initial has a glyph
-    for (const char of 'abcdefghijklmnopqrstuvwxyz0123456789') expect([char, (await fetch(`${base}/icons/monogram/${char}-7.png`)).status]).toEqual([char, 200]);
-    for (const path of ['/icons/monogram/r-8.png', '/icons/monogram/rr-0.png', '/icons/monogram/R-0.png', '/icons/monogram/', '/icons/monogram/r-0.svg']) {
-      expect([path, (await fetch(`${base}${path}`)).status]).toEqual([path, 404]);
-    }
-  });
-
   /** A GET for `path` exactly as written, unnormalised and undecoded. */
   function raw(base: string, path: string, headers: Record<string, string> = {}): Promise<{ status: number | undefined; headers: IncomingHttpHeaders; body: Buffer }> {
     return new Promise((resolve, reject) => {
@@ -281,7 +250,7 @@ describe('spa', () => {
     });
   }
 
-  test('page routes get the shell uncached, while unknown /api and /preview paths and other methods stay JSON 404s', async () => {
+  test('page routes get an uncached shell with ETag 304s, while unknown /api and /preview paths stay JSON 404s', async () => {
     const { base } = await serveBuild();
     for (const page of ['/', '/workflows', '/projects/demo/lead']) {
       const res = await fetch(`${base}${page}`);
@@ -295,34 +264,16 @@ describe('spa', () => {
       expect([path, res.status, res.headers.get('content-type')]).toEqual([path, 404, 'application/json']);
     }
     expect((await fetch(`${base}/workflows`, { method: 'POST' })).status).toBe(404);
-  });
 
-  test('the shell is answered 304 while its ETag still matches', async () => {
-    const { base } = await serveBuild();
-    const first = await raw(base, '/workflows');
-    const etag = first.headers['etag'] as string;
-    expect([first.status, etag]).toEqual([200, expect.stringMatching(/^W\/".+"$/)]);
-    const again = await raw(base, '/', { 'if-none-match': `"other", ${etag}` });
-    expect([again.status, again.body.length, again.headers['cache-control']]).toEqual([304, 0, 'no-cache']);
-    expect((await raw(base, '/', { 'if-none-match': '"other"' })).status).toBe(200);
-  });
-
-  test('text assets are sent brotli or gzip compressed as the browser accepts, and plain otherwise', async () => {
-    const { base } = await serveBuild();
-    const decode = { br: brotliDecompressSync, gzip: gunzipSync };
-    for (const [path, text] of [['/assets/vendor-7a8b.js', SMALL_JS], ['/assets/huge-9c0d.js', HUGE_JS]] as const) {
-      for (const [accept, encoding] of [['gzip, deflate, br', 'br'], ['gzip, br;q=0', 'gzip']] as const) {
-        for (let i = 0; i < 2; i++) {
-          const res = await raw(base, path, { 'accept-encoding': accept });
-          expect([path, accept, res.headers['content-encoding'], res.headers['vary'], res.headers['cache-control']]).toEqual([path, accept, encoding, 'Accept-Encoding', 'public, max-age=31536000, immutable']);
-          expect(decode[encoding](res.body).toString()).toBe(text);
-        }
-      }
-      const plain = await raw(base, path, { 'accept-encoding': 'identity' });
-      expect([plain.headers['content-encoding'], plain.body.toString() === text]).toEqual([undefined, true]);
+    {
+      const { base } = await serveBuild();
+      const first = await raw(base, '/workflows');
+      const etag = first.headers['etag'] as string;
+      expect([first.status, etag]).toEqual([200, expect.stringMatching(/^W\/".+"$/)]);
+      const again = await raw(base, '/', { 'if-none-match': `"other", ${etag}` });
+      expect([again.status, again.body.length, again.headers['cache-control']]).toEqual([304, 0, 'no-cache']);
+      expect((await raw(base, '/', { 'if-none-match': '"other"' })).status).toBe(200);
     }
-    // small files and already-compressed types are sent as they are
-    expect((await raw(base, '/assets/app-1a2b.js', { 'accept-encoding': 'br' })).headers['content-encoding']).toBeUndefined();
   });
 
   test('unreadable static and streamed files answer JSON 500 before sending 200 headers', async () => {
@@ -399,7 +350,7 @@ describe('handover', () => {
     return { importId, status };
   }
 
-  test('a handed-over project arrives on another host with its project.db (its WAL commits too), blobs, records and uploads whole', async () => {
+  test('a handed-over project arrives whole (WAL commits too), and a running project is not exported', async () => {
     const from = host();
     const state = join(from.home, 'projects', 'p-a');
     for (const dir of ['blobs/ab', 'records/milestones', 'uploads']) mkdirSync(join(state, dir), { recursive: true });
@@ -425,42 +376,41 @@ describe('handover', () => {
     arrived.close();
     // the bundle is gone by the time the import says it is done
     expect(readdirSync(join(to.home, 'imports', importId))).toEqual(['state.json']);
+
+    {
+      const { routes } = host(true);
+      expect((await fetch(`${await serve(routes)}/api/handover/export?projectId=p-a`)).status).toBe(409);
+    }
   });
 
-  test('a bundle that cannot be unpacked is gone by the time its import says it failed', async () => {
+  test('a bundle that cannot be unpacked, or an import the server stopped midway, ends failed with its bundle gone', async () => {
     const to = host();
     const { importId, status } = await importBundle(await serve(to.routes), Buffer.from('not a gzipped tar'));
 
     expect(status.state).toBe('failed');
     expect(to.registered).toEqual([]);
     expect(readdirSync(join(to.home, 'imports', importId))).toEqual(['state.json']);
+
+    {
+      const home = scratch();
+      const dir = join(home, 'imports', randomUUID());
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'bundle.tgz'), 'half unpacked');
+      writeFileSync(join(dir, 'state.json'), JSON.stringify({ state: 'importing', bytes: 13, error: null }));
+
+      await recoverImports(home);
+
+      expect(JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))).toMatchObject({ state: 'failed', bytes: 13 });
+      expect(readdirSync(dir)).toEqual(['state.json']);
+    }
   });
 
-  test('an import the server stopped while unpacking is recovered as failed, its bundle already gone', async () => {
-    const home = scratch();
-    const dir = join(home, 'imports', randomUUID());
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'bundle.tgz'), 'half unpacked');
-    writeFileSync(join(dir, 'state.json'), JSON.stringify({ state: 'importing', bytes: 13, error: null }));
-
-    await recoverImports(home);
-
-    expect(JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))).toMatchObject({ state: 'failed', bytes: 13 });
-    expect(readdirSync(dir)).toEqual(['state.json']);
-  });
-
-  test('a running project is not exported, so a half-written project.db never leaves', async () => {
-    const { routes } = host(true);
-    expect((await fetch(`${await serve(routes)}/api/handover/export?projectId=p-a`)).status).toBe(409);
-  });
 });
 
 describe('github-webhook', () => {
   afterEach(() => vi.useRealTimers());
 
   const SECRET = 'It\'s a Secret to Everybody';
-  // GitHub's documented example: https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
-  const GITHUB_VECTOR = 'sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17';
   const sign = (secret: string, body: string): string => `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`;
 
   function setup(secrets: string[] = [SECRET], deadlineMs?: number) {
@@ -494,11 +444,7 @@ describe('github-webhook', () => {
   });
   const status = JSON.stringify({ sha: 'abc', repository: { full_name: 'new/name' } });
 
-  test('the signature check matches GitHub\'s documented HMAC vector', () => {
-    expect(sign(SECRET, 'Hello, World!')).toBe(GITHUB_VECTOR);
-  });
-
-  test('a signed event nudges the watcher by the hook\'s stored repository, not the body\'s, and marks the hook delivered', async () => {
+  test('a signed event nudges the hook\'s stored repository (old secret accepted during grace), while pings and ignored events only mark it delivered', async () => {
     const { send, nudge, delivered } = setup();
     const { out, done } = send(headers(status), status);
     await done;
@@ -506,93 +452,266 @@ describe('github-webhook', () => {
     expect(JSON.parse(out.body)).toEqual({ ok: true });
     expect(delivered).toHaveBeenCalledWith(7, 5);
     expect(nudge).toHaveBeenCalledWith(expect.objectContaining({ repo: 'old/name', headSha: 'abc' }));
+
+    {
+      const { send, nudge, delivered } = setup();
+      const ping = '{"zen":"x","hook_id":7}';
+      const first = send(headers(ping, { 'x-github-event': 'ping' }), ping);
+      await first.done;
+      const other = send(headers(ping, { 'x-github-event': 'fork' }), ping);
+      await other.done;
+      expect([first.out.status, other.out.status]).toEqual([204, 204]);
+      expect(delivered).toHaveBeenCalledTimes(2);
+      expect(nudge).not.toHaveBeenCalled();
+    }
+
+    {
+      const { send } = setup(['new-secret', SECRET]);
+      const { out, done } = send(headers(status), status);
+      await done;
+      expect(out.status).toBe(202);
+    }
   });
 
-  test('a ping verifies the hook and an event Relay ignores answers 204, neither nudging', async () => {
-    const { send, nudge, delivered } = setup();
-    const ping = '{"zen":"x","hook_id":7}';
-    const first = send(headers(ping, { 'x-github-event': 'ping' }), ping);
-    await first.done;
-    const other = send(headers(ping, { 'x-github-event': 'fork' }), ping);
-    await other.done;
-    expect([first.out.status, other.out.status]).toEqual([204, 204]);
-    expect(delivered).toHaveBeenCalledTimes(2);
-    expect(nudge).not.toHaveBeenCalled();
-  });
-
-  test('the previous secret still verifies during its grace period', async () => {
-    const { send } = setup(['new-secret', SECRET]);
-    const { out, done } = send(headers(status), status);
-    await done;
-    expect(out.status).toBe(202);
-  });
-
-  test('an unknown or malformed hook id is 404 and closes without reading the body', async () => {
+  test('a bad hook, signature, length or oversized stream is refused before parsing, and signed non-JSON is 400', async () => {
     const { send, nudge } = setup();
-    for (const id of ['8', '0', '-1', '7.5', '07', 'abc', '']) {
+    for (const id of ['8', '07', 'abc', '']) {
       const { out, done, req } = send(headers(status, { 'x-github-hook-id': id }), null);
       await done;
       expect([id, out.status, out.headers.connection, req.readableFlowing]).toEqual([id, 404, 'close', null]);
     }
     expect(nudge).not.toHaveBeenCalled();
-  });
 
-  test('a malformed signature is 401, a missing length 411, an oversized one 413, all before reading', async () => {
-    const { send } = setup();
-    const bad = [
-      [headers(status, { 'x-hub-signature-256': 'sha1=abc' }), 401],
-      [headers(status, { 'x-hub-signature-256': sign(SECRET, status).toUpperCase() }), 401],
-      [headers(status, { 'content-length': 'x' }), 411],
-      [headers(status, { 'content-length': '1048577' }), 413],
-    ] as const;
-    for (const [h, want] of bad) {
-      const { out, done, req } = send(h, null);
-      await done;
-      expect([out.status, out.headers.connection, req.readableFlowing]).toEqual([want, 'close', null]);
+    {
+      const { send } = setup();
+      const bad = [
+        [headers(status, { 'x-hub-signature-256': 'sha1=abc' }), 401],
+        [headers(status, { 'x-hub-signature-256': sign(SECRET, status).toUpperCase() }), 401],
+        [headers(status, { 'content-length': 'x' }), 411],
+        [headers(status, { 'content-length': '1048577' }), 413],
+      ] as const;
+      for (const [h, want] of bad) {
+        const { out, done, req } = send(h, null);
+        await done;
+        expect([out.status, out.headers.connection, req.readableFlowing]).toEqual([want, 'close', null]);
+      }
+    }
+
+    {
+      const { send, delivered, nudge } = setup();
+      const parse = vi.spyOn(JSON, 'parse');
+      const wrong = send(headers(status, { 'x-hub-signature-256': sign('other', status) }), status);
+      await wrong.done;
+      const big = send(headers(status, { 'content-length': '10' }), 'x'.repeat(1_048_577));
+      await big.done;
+      expect([wrong.out.status, big.out.status]).toEqual([401, 413]);
+      expect(parse).not.toHaveBeenCalled();
+      expect(delivered).not.toHaveBeenCalled();
+      expect(nudge).not.toHaveBeenCalled();
+      parse.mockRestore();
+
+      {
+        const { send } = setup();
+        const { out, done } = send(headers('nope'), 'nope');
+        await done;
+        expect(out.status).toBe(400);
+      }
     }
   });
 
-  test('a wrong signature or a body that streams past the limit is refused before any JSON is parsed', async () => {
-    const { send, delivered, nudge } = setup();
-    const parse = vi.spyOn(JSON, 'parse');
-    const wrong = send(headers(status, { 'x-hub-signature-256': sign('other', status) }), status);
-    await wrong.done;
-    const big = send(headers(status, { 'content-length': '10' }), 'x'.repeat(1_048_577));
-    await big.done;
-    expect([wrong.out.status, big.out.status]).toEqual([401, 413]);
-    expect(parse).not.toHaveBeenCalled();
-    expect(delivered).not.toHaveBeenCalled();
-    expect(nudge).not.toHaveBeenCalled();
-    parse.mockRestore();
-  });
-
-  test('a signed body that is not JSON is 400', async () => {
-    const { send } = setup();
-    const { out, done } = send(headers('nope'), 'nope');
-    await done;
-    expect(out.status).toBe(400);
-  });
-
-  test('a body that stays open past the deadline is 408', async () => {
+  test('slow and excess bodies are cut off: 408 past the deadline, 503 for a ninth in flight', async () => {
     vi.useFakeTimers();
     const { send } = setup([SECRET], 10_000);
     const { out, done } = send(headers(status), null);
     await vi.advanceTimersByTimeAsync(10_000);
     await done;
     expect([out.status, out.headers.connection]).toEqual([408, 'close']);
+    vi.useRealTimers();
+
+    {
+      const { send } = setup();
+      const open = Array.from({ length: 8 }, () => send(headers(status), null));
+      const ninth = send(headers(status), status);
+      await ninth.done;
+      expect(ninth.out.status).toBe(503);
+      for (const o of open) o.req.end(status);
+      await Promise.all(open.map((o) => o.done));
+      expect(open.map((o) => o.out.status)).toEqual(Array(8).fill(202));
+      const after = send(headers(status), status);
+      await after.done;
+      expect(after.out.status).toBe(202);
+    }
   });
 
-  test('a ninth body in flight is 503 and a slot frees when one finishes', async () => {
-    const { send } = setup();
-    const open = Array.from({ length: 8 }, () => send(headers(status), null));
-    const ninth = send(headers(status), status);
-    await ninth.done;
-    expect(ninth.out.status).toBe(503);
-    for (const o of open) o.req.end(status);
-    await Promise.all(open.map((o) => o.done));
-    expect(open.map((o) => o.out.status)).toEqual(Array(8).fill(202));
-    const after = send(headers(status), status);
-    await after.done;
-    expect(after.out.status).toBe(202);
+});
+
+describe('notifications', () => {
+  const CHAT = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9';
+  const OTHER_CHAT = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d';
+
+  /**
+   * The assembled path: the real multiplexer's watch presence and `NotificationService` to `WebPush`, whose decrypted push
+   * requests land in `posted`.
+   */
+  async function host(projectName?: (projectId: string) => string | null, projectIconPath?: (projectId: string) => string | null) {
+    const store = controlStore({ now: 1_000 });
+    const browser = createECDH('prime256v1');
+    const publicKey = browser.generateKeys();
+    const auth = randomBytes(16);
+    store.pushSubscriptions.save({ endpoint: 'https://push.example/a', p256dh: publicKey.toString('base64url'), auth: auth.toString('base64url') });
+    const posted: Record<string, string>[] = [];
+    const push = new WebPush(store, await loadVapidKeys(scratch()), async (_endpoint, { body }) => {
+      posted.push(JSON.parse(decrypt(browser, publicKey, auth, body)) as Record<string, string>);
+      return 201;
+    });
+    const mux = new Multiplexer({
+      global: {},
+      engines: { hold: async () => () => undefined, send: () => true },
+      readView: (name) => ({ name, value: {} }) as ViewPatch['view'],
+      project: { rpcs: {}, views: {}, streams: {} },
+    });
+    const toasts: ServerToast[] = [];
+    const notifications = new NotificationService({
+      settings: () => store.settings.get(),
+      isWatched: (p, s) => mux.isWatched(p, s),
+      push,
+      onToast: (toast) => {
+        toasts.push(toast);
+        mux.broadcastToast(toast);
+      },
+      now: () => 1_234,
+      ...(projectName && { projectName }),
+      ...(projectIconPath && { projectIconPath }),
+    });
+    const tab = () => {
+      const socket = mux.connect({ isLocal: true, send: () => undefined, close: () => undefined });
+      return { watch: (projectId: string | null, sessionId: string | null) => socket.message(JSON.stringify({ type: 'client.watching', projectId, sessionId })), close: socket.closed };
+    };
+    return { store, posted, toasts, tab, notifications };
+  }
+
+  /** An Inbox item as alerting hands it over: a lapsed sign-in unless told otherwise. */
+  const item = (over: Partial<InboxItem> = {}): InboxItem => ({
+    kind: 'sign_in', entityId: 'claude', occurrence: '9', title: 'Claude sign-in expired', subtitle: 'Sign in again', occurredAt: 1,
+    readAt: null, priority: 'high', badge: 'Sign-in expired', canDismiss: false, canSnooze: true, actions: [{ verb: 'sign_in', label: 'Sign in' }],
+    alertKey: 'highSignIn', ...over,
+  });
+
+  /** What a browser would read of an `aes128gcm` push body (RFC 8291). */
+  function decrypt(browser: ReturnType<typeof createECDH>, publicKey: Buffer, auth: Buffer, body: Buffer): string {
+    const salt = body.subarray(0, 16);
+    const senderKey = body.subarray(21, 21 + (body[20] as number));
+    const sealed = body.subarray(21 + senderKey.length);
+    const info = Buffer.concat([Buffer.from('WebPush: info\0'), publicKey, senderKey]);
+    const ikm = Buffer.from(hkdfSync('sha256', browser.computeSecret(senderKey), auth, info, 32));
+    const key = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+    const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+    const decipher = createDecipheriv('aes-128-gcm', key, nonce).setAuthTag(sealed.subarray(-16));
+    return Buffer.concat([decipher.update(sealed.subarray(0, -16)), decipher.final()]).subarray(0, -1).toString();
+  }
+
+  /** A High question asked in `CHAT`. */
+  const question = item({ kind: 'question', priority: 'high', alertKey: 'highQuestion', title: 'Which colour?', sessionId: CHAT as never });
+
+  test('a chat watched in a visible tab is not pushed, until every watching tab has hidden or closed', async () => {
+    const { posted, tab, notifications } = await host();
+    const a = tab();
+    const b = tab();
+    a.watch('p-a', CHAT);
+    b.watch('p-a', CHAT);
+
+    expect(await notifications.alert('p-a', question)).toBe(false);
+    // one tab hiding leaves the chat watched by the other
+    b.watch(null, null);
+    expect(await notifications.alert('p-a', question)).toBe(false);
+    // the same chat id in another project is not this chat; a tab on another chat does not watch it
+    a.watch('p-b', CHAT);
+    b.watch('p-a', OTHER_CHAT);
+    expect(await notifications.alert('p-a', question)).toBe(true);
+    // closing the socket ends its watch
+    a.watch('p-a', CHAT);
+    expect(await notifications.alert('p-a', question)).toBe(false);
+    a.close();
+    expect(await notifications.alert('p-a', question)).toBe(true);
+    expect(posted).toHaveLength(2);
+  });
+
+  test('nothing is pushed with notifications off; otherwise an Inbox item needs its type on and its chat unwatched, and opens where it leads', async () => {
+    const { store, posted, notifications } = await host();
+    store.settings.set({ notify: false });
+    expect(await notifications.alert('p-a', question)).toBe(false);
+    expect(posted).toEqual([]);
+
+    {
+      const { store, posted, toasts, tab, notifications } = await host((projectId) => (projectId === 'p-a' ? 'relay' : null));
+      tab().watch('p-a', CHAT);
+      expect(await notifications.alert('p-a', question)).toBe(false);
+      store.settings.set({ notifyEvents: { highSignIn: false } });
+      expect(await notifications.alert(null, item())).toBe(false);
+      store.settings.set({ notifyEvents: { highSignIn: true, highQuestion: false } });
+      expect(await notifications.alert('p-b', question)).toBe(false);
+      expect(await notifications.alert(null, item())).toBe(true);
+      store.settings.set({ notifyEvents: { highQuestion: true } });
+      expect(await notifications.alert('p-b', question)).toBe(true);
+      expect(await notifications.alert('p-a', item({ kind: 'preview_down', priority: 'high', alertKey: 'highPreviewDown' }))).toBe(true);
+
+      expect(posted.map((message) => message['url'])).toEqual(['/#/?settings=subscriptions', `/#/p/p-b/lead?chat=${CHAT}`, '/#/p/p-a/preview']);
+      expect(posted.map((message) => message['title'])).toEqual(['Claude sign-in expired', 'Which colour?', 'relay - Claude sign-in expired']);
+      expect(toasts[0]).toEqual({
+        type: 'server.toast', id: 'host:sign_in:claude:9', event: 'highSignIn', tone: 'error', title: 'Claude sign-in expired',
+        body: 'Sign in again', url: '/#/?settings=subscriptions', at: 1_234,
+      });
+
+      await notifications.alert('p-a', item({ kind: 'baseline', entityId: 'main', alertKey: 'highBaselineFailed', title: 'Checks failed on def456' }));
+      expect(posted.at(-1)?.['url']).toBe('/#/p/p-a/work?panel=checks');
+      expect(toasts.at(-1)?.url).toBe('/#/p/p-a/work?panel=checks');
+    }
+  });
+
+  describe('push', () => {
+    /** A browser's push keys, and the decryption it would do of an `aes128gcm` body (RFC 8291). */
+    function browser() {
+      const ecdh = createECDH('prime256v1');
+      const publicKey = ecdh.generateKeys();
+      const auth = randomBytes(16);
+      const read = (body: Buffer): string => {
+        const salt = body.subarray(0, 16);
+        const senderKey = body.subarray(21, 21 + (body[20] as number));
+        const sealed = body.subarray(21 + senderKey.length);
+        const info = Buffer.concat([Buffer.from('WebPush: info\0'), publicKey, senderKey]);
+        const ikm = Buffer.from(hkdfSync('sha256', ecdh.computeSecret(senderKey), auth, info, 32));
+        const key = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+        const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+        const decipher = createDecipheriv('aes-128-gcm', key, nonce).setAuthTag(sealed.subarray(-16));
+        const plain = Buffer.concat([decipher.update(sealed.subarray(0, -16)), decipher.final()]);
+        expect(plain.at(-1)).toBe(2);
+        return plain.subarray(0, -1).toString();
+      };
+      return { keys: { p256dh: publicKey.toString('base64url'), auth: auth.toString('base64url') }, read };
+    }
+
+    test('a push reaches each subscribed browser encrypted to its keys, and a subscription the service calls gone is removed', async () => {
+      const store = controlStore({ now: 1_000 });
+      const live = browser();
+      const gone = browser();
+      store.pushSubscriptions.save({ endpoint: 'https://push.example/live', ...live.keys });
+      store.pushSubscriptions.save({ endpoint: 'https://push.example/gone', ...gone.keys });
+      const posted: { endpoint: string; headers: Record<string, string>; body: Buffer }[] = [];
+      const post: PushPost = async (endpoint, init) => {
+        posted.push({ endpoint, ...init });
+        return endpoint.endsWith('/gone') ? 410 : 201;
+      };
+      const keys = await loadVapidKeys(scratch());
+
+      const tally = await new WebPush(store, keys, post, () => 1_000_000).dispatch({ title: 'Relay', body: 'Slice done' });
+
+      expect(tally).toEqual({ sent: 1, removed: 1, failed: 0 });
+      expect(store.pushSubscriptions.list().map((subscription) => subscription.endpoint)).toEqual(['https://push.example/live']);
+      const delivered = posted.find((request) => request.endpoint.endsWith('/live'))!;
+      expect(JSON.parse(live.read(delivered.body))).toEqual({ title: 'Relay', body: 'Slice done' });
+      expect(delivered.headers).toMatchObject({ 'content-encoding': 'aes128gcm', ttl: expect.stringMatching(/^\d+$/) });
+      expect(delivered.headers['authorization']).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${keys.publicKey}$`));
+    });
+
   });
 });

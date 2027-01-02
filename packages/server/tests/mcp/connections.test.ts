@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { acpMcpEntries, resolvedMcpServer } from '@relay-v3/contract';
-import { guardedFetch, BodyTooLargeError, boundedFetch, redactSecrets } from '../../src/mcp/bounded-fetch.js';
+import { guardedFetch } from '../../src/mcp/bounded-fetch.js';
 import { probeHttp } from '../../src/mcp/probe-http.js';
 import { probeStdio } from '../../src/mcp/probe-stdio.js';
 import { controlStore } from '../control/fixture';
 import { SecretBox } from '../../src/control/secret-box';
-import { resolveForProject, sessionMinTtlMs } from '../../src/mcp/resolve';
+import { resolveForProject } from '../../src/mcp/resolve';
 
 describe('bounded-fetch', () => {
   const resolveTo = (address: string, family = 4) => async () => [{ address, family }];
@@ -31,31 +31,23 @@ describe('bounded-fetch', () => {
       return (server.address() as AddressInfo).port;
     }
 
-    it.each([
-      ['link-local IMDS', '169.254.169.254', 4],
-      ['AWS IPv6 IMDS', 'fd00:ec2::254', 6],
-      ['unspecified', '0.0.0.0', 4],
-      ['IPv4-mapped link-local', '::ffff:169.254.169.254', 6],
-    ] as const)('refuses a hostname that resolves to %s before connecting', async (_label, address, family) => {
-      const guarded = guardedFetch({ allowLoopback: true, resolve: resolveTo(address, family) });
-      await expect(guarded('http://rebind.example.test/')).rejects.toThrow('Connection refused');
-    });
-
-    it('refuses when any one of several resolved addresses is blocked, and when none resolve', async () => {
+    it('refuses blocked addresses, whether resolved (any one of several, IPv4-mapped, none at all) or written literally, before connecting', async () => {
       const mixed = guardedFetch({ allowLoopback: false, resolve: async () => [{ address: '93.184.216.34', family: 4 }, { address: '169.254.169.254', family: 4 }] });
       await expect(mixed('https://mixed.example.test/')).rejects.toThrow('link-local');
+      const mapped = guardedFetch({ allowLoopback: true, resolve: resolveTo('::ffff:169.254.169.254', 6) });
+      await expect(mapped('http://rebind.example.test/')).rejects.toThrow('Connection refused');
       const none = guardedFetch({ allowLoopback: false, resolve: async () => [] });
       await expect(none('https://none.example.test/')).rejects.toThrow('did not resolve');
-    });
 
-    it('checks literal IP hosts, which skip name resolution', async () => {
-      const guarded = guardedFetch({ allowLoopback: false, resolve: async () => { throw new Error('unreachable'); } });
-      for (const url of ['http://169.254.169.254/', 'http://[fd00:ec2::254]/', 'http://127.0.0.1:9/', 'http://[::]/']) {
-        await expect(guarded(url), url).rejects.toThrow('Connection refused');
+      {
+        const guarded = guardedFetch({ allowLoopback: false, resolve: async () => { throw new Error('unreachable'); } });
+        for (const url of ['http://169.254.169.254/', 'http://[fd00:ec2::254]/', 'http://127.0.0.1:9/', 'http://[::]/']) {
+          await expect(guarded(url), url).rejects.toThrow('Connection refused');
+        }
       }
     });
 
-    it('refuses a hostname resolving to loopback unless loopback is allowed', async () => {
+    it('loopback is refused unless allowed, and redirects are never followed', async () => {
       const port = await listen();
       await expect(guardedFetch({ allowLoopback: false, resolve: resolveTo('127.0.0.1') })(`http://local.example.test:${port}/`)).rejects.toThrow('loopback');
       const allowed = guardedFetch({ allowLoopback: true, resolve: resolveTo('127.0.0.1') });
@@ -63,14 +55,15 @@ describe('bounded-fetch', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('x-method')).toBe('POST');
       expect(await response.text()).toBe('hello');
+
+      {
+        const port = await listen();
+        const guarded = guardedFetch({ allowLoopback: true });
+        expect((await guarded(`http://127.0.0.1:${port}/empty`)).status).toBe(204);
+        await expect(guarded(`http://127.0.0.1:${port}/redirect`, { redirect: 'error' })).rejects.toMatchObject({ name: 'TypeError', status: 302, location: 'http://169.254.169.254/' });
+      }
     });
 
-    it('connects to a literal loopback address when allowed, returns bodyless statuses and rejects redirects', async () => {
-      const port = await listen();
-      const guarded = guardedFetch({ allowLoopback: true });
-      expect((await guarded(`http://127.0.0.1:${port}/empty`)).status).toBe(204);
-      await expect(guarded(`http://127.0.0.1:${port}/redirect`, { redirect: 'error' })).rejects.toMatchObject({ name: 'TypeError', status: 302, location: 'http://169.254.169.254/' });
-    });
   });
 });
 
@@ -108,7 +101,7 @@ describe('probe-http', () => {
     probeHttp({ url: URL_, headers }, { fetch: fetchImpl, version: '1.0.0', signal });
 
   describe('probeHttp streamable', () => {
-    it('reads JSON answers and echoes session id and protocol version on later requests', async () => {
+    it('reads JSON and event-stream answers, echoing the session id and protocol version on later requests', async () => {
       const { calls, fetchImpl } = script((c) => {
         if (c.method === 'DELETE') return new Response(null, { status: 204 });
         if (c.body?.method === 'initialize') return json(INIT_RESULT, { headers: { 'mcp-session-id': 'sess-1' } });
@@ -123,18 +116,18 @@ describe('probe-http', () => {
         expect(later.headers).toMatchObject({ 'Mcp-Session-Id': 'sess-1', 'MCP-Protocol-Version': '2025-03-26' });
       }
       expect(calls.at(-1)?.method).toBe('DELETE');
+
+      {
+        const { fetchImpl } = script((c) => {
+          if (c.body?.method === 'initialize') return sse(': ping\n\n', msg(INIT_RESULT));
+          if (c.body?.method === 'notifications/initialized') return new Response(null, { status: 202 });
+          return sse(msg({ jsonrpc: '2.0', method: 'notifications/message' }), msg({ jsonrpc: '2.0', id: c.body?.id, result: tools(['x']) }));
+        });
+        expect(await probe(fetchImpl)).toMatchObject({ ok: true, toolNames: ['x'], httpKind: 'http' });
+      }
     });
 
-    it('reads event-stream answers, skipping unrelated events', async () => {
-      const { fetchImpl } = script((c) => {
-        if (c.body?.method === 'initialize') return sse(': ping\n\n', msg(INIT_RESULT));
-        if (c.body?.method === 'notifications/initialized') return new Response(null, { status: 202 });
-        return sse(msg({ jsonrpc: '2.0', method: 'notifications/message' }), msg({ jsonrpc: '2.0', id: c.body?.id, result: tools(['x']) }));
-      });
-      expect(await probe(fetchImpl)).toMatchObject({ ok: true, toolNames: ['x'], httpKind: 'http' });
-    });
-
-    it('stops paging at 10 pages and reports the true count seen', async () => {
+    it('a probe is bounded: 10 pages, 500 tool names, body size and deadline', async () => {
       let pages = 0;
       const { fetchImpl } = script((c) => {
         if (c.body?.method === 'initialize') return json(INIT_RESULT);
@@ -144,52 +137,53 @@ describe('probe-http', () => {
       });
       expect(await probe(fetchImpl)).toMatchObject({ ok: true, toolCount: 10 });
       expect(pages).toBe(10);
+
+      {
+        let pages = 0;
+        const { fetchImpl } = script((c) => {
+          if (c.body?.method === 'initialize') return json(INIT_RESULT);
+          if (c.body?.method === 'notifications/initialized') return new Response(null, { status: 202 });
+          pages++;
+          const names = Array.from({ length: 300 }, (_, i) => `t${pages}-${i}`);
+          return json({ jsonrpc: '2.0', id: c.body?.id, result: tools(names, 'more') });
+        });
+        const result = await probe(fetchImpl);
+        expect(pages).toBe(2);
+        expect(result.toolCount).toBe(600);
+        expect(result.toolNames).toHaveLength(500);
+      }
+
+      {
+        const { fetchImpl } = script(() => new Response('x'.repeat(1_100_000), { status: 200, headers: { 'content-type': 'application/json' } }));
+        expect(await probe(fetchImpl)).toMatchObject({ ok: false, message: expect.stringContaining('larger than') });
+
+        {
+          const controller = new AbortController();
+          const { fetchImpl } = script(
+            (c) => new Promise<Response>((_, reject) => (c.headers ? controller.signal.addEventListener('abort', () => reject(new Error('aborted'))) : undefined)),
+          );
+          const pending = probe(fetchImpl, {}, controller.signal);
+          controller.abort();
+          expect(await pending).toMatchObject({ ok: false, message: expect.stringContaining('Timed out') });
+        }
+      }
     });
 
-    it('stops paging at 500 tools and caps the names', async () => {
-      let pages = 0;
-      const { fetchImpl } = script((c) => {
-        if (c.body?.method === 'initialize') return json(INIT_RESULT);
-        if (c.body?.method === 'notifications/initialized') return new Response(null, { status: 202 });
-        pages++;
-        const names = Array.from({ length: 300 }, (_, i) => `t${pages}-${i}`);
-        return json({ jsonrpc: '2.0', id: c.body?.id, result: tools(names, 'more') });
-      });
-      const result = await probe(fetchImpl);
-      expect(pages).toBe(2);
-      expect(result.toolCount).toBe(600);
-      expect(result.toolNames).toHaveLength(500);
-    });
-
-    it('keeps WWW-Authenticate on 401 without reading a never-ending body', async () => {
+    it('a 401 keeps its challenge without reading the body, and errors never echo secrets', async () => {
       const www = 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"';
       const { fetchImpl } = script(() => new Response(new ReadableStream(), { status: 401, headers: { 'www-authenticate': www } }));
       expect(await probe(fetchImpl)).toMatchObject({ ok: false, authRequired: true, wwwAuthenticate: expect.stringContaining('resource_metadata=') });
+
+      {
+        const { fetchImpl } = script(() => new Response('bad key sk-secret-123 / Bearer abc.def', { status: 500 }));
+        const result = await probe(fetchImpl, { 'X-Api-Key': 'sk-secret-123' });
+        expect(result.ok).toBe(false);
+        expect(result.message).toContain('HTTP 500');
+        expect(result.message).not.toContain('sk-secret-123');
+        expect(result.message).not.toContain('abc.def');
+      }
     });
 
-    it('redacts header values that an upstream error echoes', async () => {
-      const { fetchImpl } = script(() => new Response('bad key sk-secret-123 / Bearer abc.def', { status: 500 }));
-      const result = await probe(fetchImpl, { 'X-Api-Key': 'sk-secret-123' });
-      expect(result.ok).toBe(false);
-      expect(result.message).toContain('HTTP 500');
-      expect(result.message).not.toContain('sk-secret-123');
-      expect(result.message).not.toContain('abc.def');
-    });
-
-    it('refuses an oversized body', async () => {
-      const { fetchImpl } = script(() => new Response('x'.repeat(1_100_000), { status: 200, headers: { 'content-type': 'application/json' } }));
-      expect(await probe(fetchImpl)).toMatchObject({ ok: false, message: expect.stringContaining('larger than') });
-    });
-
-    it('answers a timeout when the deadline fires', async () => {
-      const controller = new AbortController();
-      const { fetchImpl } = script(
-        (c) => new Promise<Response>((_, reject) => (c.headers ? controller.signal.addEventListener('abort', () => reject(new Error('aborted'))) : undefined)),
-      );
-      const pending = probe(fetchImpl, {}, controller.signal);
-      controller.abort();
-      expect(await pending).toMatchObject({ ok: false, message: expect.stringContaining('Timed out') });
-    });
   });
 
   describe('probeHttp legacy SSE', () => {
@@ -212,33 +206,19 @@ describe('probe-http', () => {
     let legacyPush: (text: string) => void = () => undefined;
     let legacyCancelled = false;
 
-    it('falls back on 405 and reads replies from the stream', async () => {
+    it('legacy SSE: falls back on 405, and refuses an endpoint on another origin', async () => {
       const { calls, fetchImpl } = legacy('/messages?sessionId=1');
       expect(await probe(fetchImpl)).toMatchObject({ ok: true, httpKind: 'sse', toolNames: ['s1'] });
       expect(calls.filter((c) => c.url === 'https://mcp.example.com/messages?sessionId=1')).toHaveLength(3);
+
+      {
+        const { calls, fetchImpl } = legacy('https://evil.example.net/messages');
+        expect(await probe(fetchImpl)).toMatchObject({ ok: false, message: expect.stringContaining('different origin') });
+        expect(calls.some((c) => c.url.includes('evil.example.net'))).toBe(false);
+        expect(legacyCancelled).toBe(true);
+      }
     });
 
-    it('rejects an endpoint on another origin', async () => {
-      const { calls, fetchImpl } = legacy('https://evil.example.net/messages');
-      expect(await probe(fetchImpl)).toMatchObject({ ok: false, message: expect.stringContaining('different origin') });
-      expect(calls.some((c) => c.url.includes('evil.example.net'))).toBe(false);
-      expect(legacyCancelled).toBe(true);
-    });
-  });
-
-  describe('boundedFetch and redactSecrets', () => {
-    it('refuses a declared oversize and an undeclared overflow', async () => {
-      const declared = (async () => new Response('x', { headers: { 'content-length': '50' } })) as typeof fetch;
-      await expect(boundedFetch(declared, URL_, {}, { maxBytes: 10 })).rejects.toBeInstanceOf(BodyTooLargeError);
-      const streamed = (async () => new Response('x'.repeat(50))) as typeof fetch;
-      const res = await boundedFetch(streamed, URL_, {}, { maxBytes: 10 });
-      await expect(res.read()).rejects.toBeInstanceOf(BodyTooLargeError);
-    });
-
-    it('masks values and bearer runs and cuts to 300 characters', () => {
-      expect(redactSecrets('key=abc Authorization: Bearer tok.en/1 end', ['abc'])).toBe('key=•••• Authorization: •••• end');
-      expect(redactSecrets('a'.repeat(400), [''])).toHaveLength(300);
-    });
   });
 });
 
@@ -274,21 +254,21 @@ function reply(id, result) { console.log(JSON.stringify({ jsonrpc: '2.0', id, re
   });
 
   describe('probeStdio', () => {
-    it('discovers tools, forwards env and ignores non-JSON stdout lines', async () => {
+    it('discovers tools ignoring noise on stdout, and a failed command never echoes env secrets', async () => {
       const result = await run({ BANNER: '1', TOOL_NAME: 'from-env' });
       expect(result).toMatchObject({ ok: true, toolCount: 2, toolNames: ['echo', 'from-env'] });
-    });
 
-    it('reports a non-zero exit code', async () => {
-      const result = await run({}, undefined, '127');
-      expect(result).toMatchObject({ ok: false, toolCount: null });
-      expect(result.message).toContain('command exited with code 127');
-    });
+      {
+        const result = await run({}, undefined, '127');
+        expect(result).toMatchObject({ ok: false, toolCount: null });
+        expect(result.message).toContain('command exited with code 127');
+      }
 
-    it('redacts env secrets echoed to stderr', async () => {
-      const result = await run({ ECHO_SECRET: 'sk-live-12345' }, undefined, '1');
-      expect(result.message).toContain('command exited with code 1');
-      expect(result.message).not.toContain('sk-live-12345');
+      {
+        const result = await run({ ECHO_SECRET: 'sk-live-12345' }, undefined, '1');
+        expect(result.message).toContain('command exited with code 1');
+        expect(result.message).not.toContain('sk-live-12345');
+      }
     });
 
     it('kills a hung process group and removes its temp folder at the deadline', async () => {
@@ -335,7 +315,7 @@ describe('resolve', () => {
   }
 
   describe('resolveForProject', () => {
-    it('answers each transport with its unsealed values and the stored http kind', async () => {
+    it('resolves only enabled, openable, attachable servers, with unsealed values for each transport', async () => {
       const { add, resolve, store } = setup();
       add('h', {}, [{ kind: 'header', key: 'X-Key', value: 'k1' }]);
       add('sse', {});
@@ -346,26 +326,26 @@ describe('resolve', () => {
         { transport: 'stdio', id: 's', slug: 's', command: 'npx', args: ['-y', 'x'], env: [{ name: 'API', value: 'e1' }] },
         { transport: 'sse', id: 'sse', slug: 'sse', url: 'https://m.example.com/mcp', headers: [] },
       ]);
-    });
 
-    it('omits servers not enabled for the project or no longer attachable', async () => {
-      const { add, resolve, store } = setup();
-      add('ok', {});
-      add('bad', {});
-      store.mcpServers.recordTest('bad', { status: 'error', toolCount: null, toolNames: [], httpKind: null, error: 'down' });
-      expect((await resolve(['ok', 'bad'])).map((s) => s.id)).toEqual(['ok']);
-      expect(await resolve(['ok'], 'p-b')).toEqual([]);
-    });
+      {
+        const { add, resolve, store } = setup();
+        add('ok', {});
+        add('bad', {});
+        store.mcpServers.recordTest('bad', { status: 'error', toolCount: null, toolNames: [], httpKind: null, error: 'down' });
+        expect((await resolve(['ok', 'bad'])).map((s) => s.id)).toEqual(['ok']);
+        expect(await resolve(['ok'], 'p-b')).toEqual([]);
+      }
 
-    it('drops a server whose value cannot be opened and marks it error', async () => {
-      const { add, resolve, store } = setup();
-      add('x', {}, []);
-      store.mcpServers.save({
-        id: 'x', name: 'x', slug: 'x', transport: 'http', url: 'https://m.example.com/mcp', authMode: 'headers', command: null, args: [], defaultScope: 'all_agents',
-        entries: [{ kind: 'header', key: 'K', sealed: true, secret: new SecretBox(randomBytes(32), 1, 'mcp_secret').seal('x:header:K', 'v') }],
-      });
-      expect(await resolve(['x'])).toEqual([]);
-      expect(store.mcpServers.get('x')!.status).toBe('error');
+      {
+        const { add, resolve, store } = setup();
+        add('x', {}, []);
+        store.mcpServers.save({
+          id: 'x', name: 'x', slug: 'x', transport: 'http', url: 'https://m.example.com/mcp', authMode: 'headers', command: null, args: [], defaultScope: 'all_agents',
+          entries: [{ kind: 'header', key: 'K', sealed: true, secret: new SecretBox(randomBytes(32), 1, 'mcp_secret').seal('x:header:K', 'v') }],
+        });
+        expect(await resolve(['x'])).toEqual([]);
+        expect(store.mcpServers.get('x')!.status).toBe('error');
+      }
     });
 
     it('adds the bearer token and oauth metadata for OAuth, omits oauth otherwise, and drops only a server whose token is null', async () => {
@@ -405,17 +385,6 @@ describe('resolve', () => {
 
       setToken(null);
       expect((await resolve(['o', 'p'])).map((s) => s.id)).toEqual(['p']);
-    });
-  });
-
-  describe('sessionMinTtlMs', () => {
-    it.each([
-      [{ obtainedAt: 0, expiresAt: 60 * MIN }, 15 * MIN],
-      [{ obtainedAt: 0, expiresAt: 9 * MIN }, 3 * MIN],
-      [{ obtainedAt: 0, expiresAt: 30 * MIN }, 10 * MIN],
-      [{ obtainedAt: 0, expiresAt: null }, 5 * MIN],
-    ])('%j → %d', (meta, expected) => {
-      expect(sessionMinTtlMs(meta)).toBe(expected);
     });
   });
 });

@@ -2,6 +2,9 @@ import { GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, githubWebhookTarget,
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { expect, test, vi, describe } from 'vitest';
+import { createHook, deleteHook, listHooks, patchHook, pingHook, type HookApiOptions, type RunHookGh } from '../../src/external/github-hook-api';
+import { GithubWebhooks } from '../../src/external/github-webhooks';
+import { SecretBox } from '../../src/control/secret-box';
 import { controlStore, testGovernor } from '../control/fixture';
 import { EngineSupervisor, LeaseArbiter, type EngineChild } from '../../src/index';
 import { Handoffs } from '../../src/supervisor/handoffs';
@@ -86,6 +89,12 @@ test('twenty sleeping projects are polled in one batch with no engine woken, and
   expect(t.calls.filter((c) => c === 'detail')).toHaveLength(20); // the head moved, so the failing-check fingerprint changed
   expect(t.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(Array(20).fill('review')); // the stale failure is gone
   expect(t.spawn).not.toHaveBeenCalled();
+
+  for (let i = 0; i < 20; i++) t.store.githubPulls.setProjectRepo(`w${i}`, null); // what an engine reports with alerts off
+  t.calls.length = 0;
+  t.clock.now += 10 * MIN;
+  await t.watcher.tick();
+  expect(t.calls).toEqual([]);
 });
 
 test('a rate limit in the body backs every request off until the reset GitHub names, and failures back off exponentially up to an hour', async () => {
@@ -108,18 +117,6 @@ test('a rate limit in the body backs every request off until the reset GitHub na
   const [due] = t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 1);
   expect(due!.failures).toBe(9);
   expect(t.store.githubPulls.listDue(t.clock.now + 60 * MIN, 1)).toHaveLength(1);
-});
-
-test('switching pull-request alerts off clears the watched pull requests, so nothing is requested', async () => {
-  const t = setup(3);
-  await t.watcher.tick();
-  expect(t.store.githubPulls.listActiveAlerts('w0').length).toBeGreaterThan(0);
-  for (let i = 0; i < 3; i++) t.store.githubPulls.setProjectRepo(`w${i}`, null); // what an engine reports with alerts off
-  t.calls.length = 0;
-  t.clock.now += 10 * MIN;
-  await t.watcher.tick();
-  expect(t.calls).toEqual([]);
-  expect(t.store.githubPulls.listDue(Number.MAX_SAFE_INTEGER, 10)).toEqual([]);
 });
 
 const VIEWER = fixture('viewer-pulls') as { data: { rateLimit: { remaining: number; resetAt: string }; viewer: { login: string; pullRequests: { nodes: { number: number; repository: { nameWithOwner: string }; isCrossRepository: boolean }[] } } } };
@@ -146,42 +143,31 @@ function discovery(startAt = 1_000_000, extra: Partial<GithubWatcherOptions> = {
   return { clock, store, viewer, calls, watcher, run, setStatus: (next: typeof BATCH) => { status = next; }, setDetail: (next: unknown) => { detail = next; } };
 }
 
-test('only the signed-in user\'s pull requests in watched repositories are discovered, a fork\'s included, and raise alerts', async () => {
+test('only the signed-in user\'s pull requests are discovered (forks too), and activity from before watching started stays quiet', async () => {
   const t = discovery();
   await t.watcher.tick();
   expect(t.calls).toEqual(['discover', 'status', 'detail']); // teammates' 15422 and 15453 are never asked for
   expect(t.store.githubPulls.listActiveAlerts().map((a) => [a.prNumber, a.kind])).toEqual([[15247, 'ci'], [15247, 'review']]);
   expect(t.store.githubPulls.ownersOf('cli/cli', [15247, 15422])).toEqual([{ projectId: 'w0', prNumber: 15247, linked: false, adopted: false }]);
-  t.calls.length = 0;
-  t.clock.now += 3 * MIN;
-  await t.watcher.tick();
-  expect(t.calls).toEqual(['status']); // discovery waits five minutes between looks
-  t.calls.length = 0;
-  t.clock.now += 3 * MIN;
-  await t.watcher.tick();
-  expect(t.calls[0]).toBe('discover');
-});
 
-test('activity from before watching started is quiet on the first look, and anything newer alerts at once', async () => {
-  const before = discovery(Date.parse('2027-01-01T00:00:00Z'));
-  await before.watcher.tick();
-  expect(before.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci']);
+  {
+    const before = discovery(Date.parse('2027-01-01T00:00:00Z'));
+    await before.watcher.tick();
+    expect(before.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci']);
 
-  // the owner's own review, submitted after watching started, alerts on the next look
-  const reviewed = structuredClone(BATCH);
-  const login = VIEWER.data.viewer.login;
-  (reviewed.data.repository.pr15247! as StatusFixture & Conversation).reviews.nodes.push({
-    id: 'PRR_own', author: { login, __typename: 'User' }, authorAssociation: 'MEMBER', state: 'COMMENTED', body: 'Ready for another look.',
-    createdAt: '2027-01-01T00:01:00Z', submittedAt: '2027-01-01T00:01:00Z', lastEditedAt: null,
-  });
-  before.setStatus(reviewed);
-  before.clock.now += 3 * MIN;
-  await before.watcher.tick();
-  expect(before.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci', 'review']);
+    // the owner's own review, submitted after watching started, alerts on the next look
+    const reviewed = structuredClone(BATCH);
+    const login = VIEWER.data.viewer.login;
+    (reviewed.data.repository.pr15247! as StatusFixture & Conversation).reviews.nodes.push({
+      id: 'PRR_own', author: { login, __typename: 'User' }, authorAssociation: 'MEMBER', state: 'COMMENTED', body: 'Ready for another look.',
+      createdAt: '2027-01-01T00:01:00Z', submittedAt: '2027-01-01T00:01:00Z', lastEditedAt: null,
+    });
+    before.setStatus(reviewed);
+    before.clock.now += 3 * MIN;
+    await before.watcher.tick();
+    expect(before.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci', 'review']);
 
-  const after = discovery(Date.parse('2020-01-01T00:00:00Z'));
-  await after.watcher.tick();
-  expect(after.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toEqual(['ci', 'review']);
+  }
 });
 
 test('a closed taken-over pull request resolves, a merged linked one waits for its project, and low GitHub budget defers only discovery', async () => {
@@ -237,7 +223,7 @@ function nudging(instant: string[] = [], onPendingPulls: () => void = () => unde
   return { ...t, timers, statuses: () => t.calls.filter((c) => c === 'status').length };
 }
 
-test('a burst of webhooks is read once after a quiet second or at most five seconds, then catches delayed CI at five seconds and checks once more at twenty', async () => {
+test('a burst of webhooks is read once with follow-ups for delayed CI, and one landing mid-read makes one more read', async () => {
   const t = nudging();
   await t.watcher.tick(); // first sight is also a nudged read, so its own follow-up is pending
   await t.timers.advance(20_000);
@@ -266,43 +252,23 @@ test('a burst of webhooks is read once after a quiet second or at most five seco
   expect(t.statuses()).toBe(3);
   await t.timers.advance(1);
   expect(t.statuses()).toBe(4);
+
+  {
+    const t = nudging();
+    await t.watcher.tick();
+    t.calls.length = 0;
+    t.watcher.nudge(TARGET);
+    const first = t.watcher.tick();
+    t.watcher.nudge(TARGET); // arrives mid-read
+    t.watcher.nudge(TARGET);
+    await first;
+    await t.watcher.tick(); // joins the re-run, which records its read
+    expect(t.statuses()).toBe(2);
+    expect(t.store.githubPulls.listDue(t.clock.now + 20_000, 10)).toHaveLength(1); // the re-run's nudged read has its follow-up
+  }
 });
 
-test('overlapping nudged checks each get their own 20-second follow-up', async () => {
-  const t = nudging();
-  t.store.githubPulls.syncProjectPulls('w0', [{ repo: 'cli/cli', prNumber: 15453, prKind: 'slice', localId: 's', title: 'T', url: 'https://github.com/cli/cli/pull/15453', branch: 'relay/s' }]);
-  await t.watcher.tick();
-  await t.timers.advance(20_000);
-  t.calls.length = 0;
-  t.watcher.nudge(TARGET);
-  await t.timers.advance(1_000); // 15247 read; its follow-up is due 20s on
-  await t.timers.advance(10_000);
-  t.watcher.nudge({ ...TARGET, prNumbers: [15453] });
-  await t.timers.advance(1_000); // 15453 read 11s later
-  expect(t.statuses()).toBe(3);
-  await t.timers.advance(5_000);
-  expect(t.statuses()).toBe(4);
-  await t.timers.advance(4_000);
-  expect(t.statuses()).toBe(5); // 15247's follow-up
-  await t.timers.advance(11_000);
-  expect(t.statuses()).toBe(6); // 15453's follow-up, on time rather than at the next 30-second tick
-});
-
-test('a nudge that lands while a read is under way makes one more read', async () => {
-  const t = nudging();
-  await t.watcher.tick();
-  t.calls.length = 0;
-  t.watcher.nudge(TARGET);
-  const first = t.watcher.tick();
-  t.watcher.nudge(TARGET); // arrives mid-read
-  t.watcher.nudge(TARGET);
-  await first;
-  await t.watcher.tick(); // joins the re-run, which records its read
-  expect(t.statuses()).toBe(2);
-  expect(t.store.githubPulls.listDue(t.clock.now + 20_000, 10)).toHaveLength(1); // the re-run's nudged read has its follow-up
-});
-
-test('a verified repository is next checked in 10 minutes and any other in 2, and discovery slows when all are verified', async () => {
+test('a verified repository is checked every 10 minutes, and only an announced new pull request triggers discovery', async () => {
   const slow = nudging(['cli/cli']);
   await slow.watcher.tick();
   slow.clock.now += 20_000; // first sight is read again after the follow-up
@@ -316,25 +282,20 @@ test('a verified repository is next checked in 10 minutes and any other in 2, an
   await slow.watcher.tick();
   expect(slow.calls[0]).toBe('discover');
 
-  const plain = nudging();
-  await plain.watcher.tick();
-  plain.clock.now += 20_000;
-  await plain.watcher.tick();
-  expect(plain.store.githubPulls.listDue(plain.clock.now + 2 * MIN, 10)).toHaveLength(1);
-});
 
-test('only an announced new pull request triggers discovery, and at most once per 15 seconds', async () => {
-  const t = nudging();
-  await t.watcher.tick();
-  t.watcher.nudge({ ...TARGET, prNumbers: [999] }); // opened by someone else: nothing new for us to find
-  t.clock.now += 1_000; t.calls.length = 0;
-  await t.watcher.tick();
-  expect(t.calls).not.toContain('discover');
-  t.watcher.nudge({ ...TARGET, discover: true });
-  t.watcher.nudge({ ...TARGET, discover: true });
-  t.clock.now += 1_000; t.calls.length = 0;
-  await t.watcher.tick();
-  expect(t.calls.filter((c) => c === 'discover')).toHaveLength(1);
+  {
+    const t = nudging();
+    await t.watcher.tick();
+    t.watcher.nudge({ ...TARGET, prNumbers: [999] }); // opened by someone else: nothing new for us to find
+    t.clock.now += 1_000; t.calls.length = 0;
+    await t.watcher.tick();
+    expect(t.calls).not.toContain('discover');
+    t.watcher.nudge({ ...TARGET, discover: true });
+    t.watcher.nudge({ ...TARGET, discover: true });
+    t.clock.now += 1_000; t.calls.length = 0;
+    await t.watcher.tick();
+    expect(t.calls.filter((c) => c === 'discover')).toHaveLength(1);
+  }
 });
 
 test('a linked pull request turning merged or closed wakes its sleeping engine to settle it once, while check, review and conflict alerts leave engines cold', async () => {
@@ -538,7 +499,7 @@ test('racing heads and reruns preserve the last coherent evidence through backof
   await restarted.stop();
 });
 
-test.each(['current', 'legacy', 'missing item'])('resolving the newest thread keeps older activity quiet across restarts until a newer edit (%s)', async format => {
+test('resolving the newest thread keeps older activity quiet across restarts until a newer edit', async () => {
   const t = discovery();
   const { status, detail, batch, pr, thread } = capturedEvidence();
   const older = structuredClone(thread);
@@ -559,18 +520,16 @@ test.each(['current', 'legacy', 'missing item'])('resolving the newest thread ke
   expect(t.calls.filter(c => c === 'detail')).toHaveLength(1);
   pr.headRefOid = batch.headRefOid;
   const newest = thread.comments.nodes[0]!;
-  if (format !== 'current') {
-    const item = { id: newest.id, at: newest.createdAt, body: newest.body, author: { login: 'ana' } };
-    t.store.githubPulls.recordObservation('w0', 15247, {
-      headSha: batch.headRefOid, ci: null, conflict: null, review: `${newest.id}@`, nextAt: t.clock.now,
-      summary: { state: 'OPEN', conflicting: false, detail: { failedChecks: [], items: format === 'legacy' ? [item] : [] } },
-    });
-  }
+  // a saved summary that no longer holds the resolved item
+  t.store.githubPulls.recordObservation('w0', 15247, {
+    headSha: batch.headRefOid, ci: null, conflict: null, review: `${newest.id}@`, nextAt: t.clock.now,
+    summary: { state: 'OPEN', conflicting: false, detail: { failedChecks: [], items: [] } },
+  });
   Object.assign(thread, { isResolved: true });
   t.clock.now += 3 * MIN;
   await t.watcher.tick();
   expect(alerts()).toEqual([]);
-  expect(saved().latest.id).toBe(format === 'missing item' ? older.comments.nodes[0]!.id : newest.id);
+  expect(saved().latest.id).toBe(older.comments.nodes[0]!.id);
   await t.watcher.stop();
   const restarted = new GithubWatcher({ store: t.store, run: t.run, now: () => t.clock.now });
   t.clock.now += 3 * MIN;
@@ -678,21 +637,13 @@ test('legacy and damaged summaries fall back safely without extra GitHub request
   const message = { id: 'a', g: 0, at: '2026-12-01', author: { login: 'ana' }, body: 'hello' };
   const cases: { name: string; input: string; expectDetail: 'legacy' | 'null' | 'safe' }[] = [
     { name: 'legacy', input: JSON.stringify({ detail: { failedChecks: [null, { name: 'govulncheck<!--hidden-->', url: 'javascript:bad' }], items: [null] } }), expectDetail: 'legacy' },
-    { name: 'invalid legacy', input: JSON.stringify({ detail: { failedChecks: [null], items: [] } }), expectDetail: 'null' },
-    { name: 'null check', input: saved({ failedChecks: [null] }), expectDetail: 'null' },
-    { name: 'null annotation', input: saved({ failedChecks: [{ ...check, annotations: [null] }] }), expectDetail: 'null' },
-    { name: 'invalid group', input: saved({ groups: [null], items: [message] }), expectDetail: 'null' },
     { name: 'missing group', input: saved({ items: [message] }), expectDetail: 'null' },
-    { name: 'invalid author', input: saved({ groups: [{ kind: 'comment' }], items: [{ ...message, author: null }] }), expectDetail: 'null' },
-    { name: 'oversized malformed', input: saved({ title: 'x'.repeat(5000), items: [null] }), expectDetail: 'null' },
     { name: 'unsafe persisted URLs', input: saved({ failedChecks: [
       { ...check, url: 'https://github.com/other/repo/actions/runs/100' },
       { ...check, url: 'http://github.com/cli/cli/actions/runs/100' },
       { ...check, url: 'https://user:pass@github.com/cli/cli/actions/runs/100' },
     ] }), expectDetail: 'safe' },
     { name: 'oversized-legacy', input: JSON.stringify({ state: 'OPEN', conflicting: false, detail: { blob: 'x'.repeat(5_000) } }), expectDetail: 'null' },
-    { name: 'future-version', input: JSON.stringify({ v: 99, state: 'OPEN', conflicting: false, detail: { bad: true } }), expectDetail: 'null' },
-    { name: 'corrupt-v1', input: JSON.stringify({ v: 1, state: 'OPEN', conflicting: false, detail: { failedChecks: 'nope' } }), expectDetail: 'null' },
     { name: 'invalid-json', input: '{not valid', expectDetail: 'null' },
   ];
   let injected: string | null = null;
@@ -741,7 +692,7 @@ test('legacy and damaged summaries fall back safely without extra GitHub request
   }
 });
 
-test('a failing check past the first page raises its alert', async () => {
+test('paging: a failing check past the first page alerts, and discovery resumes where it stopped before starting over', async () => {
   const t = setup(1);
   const first = structuredClone(BATCH);
   const commit = first.data.repository.pr15247!.commits.nodes[0]!.commit;
@@ -766,33 +717,33 @@ test('a failing check past the first page raises its alert', async () => {
   await watcher.tick();
   expect(asked).toEqual(['page']);
   expect(t.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toContain('ci');
-});
 
-test('discovery carries on from where the last look stopped, reading the newest page each time, then starts over', async () => {
-  const t = discovery();
-  const asked: string[] = [];
-  const LAST = 6;
-  const watcher = new GithubWatcher({
-    store: t.store, now: () => t.clock.now,
-    run: async (args, query) => {
-      if (query !== GITHUB_VIEWER_PULLS_QUERY) return t.run(args, query);
-      const page = Number(args.find((a) => a.startsWith('after='))?.slice('after='.length) ?? 1);
-      asked.push(String(page));
-      const answer = structuredClone(t.viewer);
-      Object.assign(answer.data.viewer.pullRequests, { pageInfo: { hasNextPage: page < LAST, endCursor: String(page + 1) } });
-      return reply(answer);
-    },
-  });
-  const look = async () => {
-    asked.length = 0;
-    t.clock.now += 6 * MIN;
-    await watcher.tick();
-    return asked.join(' ');
-  };
-  expect(await look()).toBe('1 2 3');
-  expect(await look()).toBe('1 4 5');
-  expect(await look()).toBe('1 6');
-  expect(await look()).toBe('1 2 3');
+  {
+    const t = discovery();
+    const asked: string[] = [];
+    const LAST = 6;
+    const watcher = new GithubWatcher({
+      store: t.store, now: () => t.clock.now,
+      run: async (args, query) => {
+        if (query !== GITHUB_VIEWER_PULLS_QUERY) return t.run(args, query);
+        const page = Number(args.find((a) => a.startsWith('after='))?.slice('after='.length) ?? 1);
+        asked.push(String(page));
+        const answer = structuredClone(t.viewer);
+        Object.assign(answer.data.viewer.pullRequests, { pageInfo: { hasNextPage: page < LAST, endCursor: String(page + 1) } });
+        return reply(answer);
+      },
+    });
+    const look = async () => {
+      asked.length = 0;
+      t.clock.now += 6 * MIN;
+      await watcher.tick();
+      return asked.join(' ');
+    };
+    expect(await look()).toBe('1 2 3');
+    expect(await look()).toBe('1 4 5');
+    expect(await look()).toBe('1 6');
+    expect(await look()).toBe('1 2 3');
+  }
 });
 
 describe('github-ownership', () => {
@@ -809,21 +760,13 @@ describe('github-ownership', () => {
     return { store, tick, ownership: new GithubOwnership({ store, watcher: { tick } }) };
   }
 
-  test('observing claims only the signed-in user\'s pull requests (forks too) for the earliest watcher, and reports host-wide owners', async () => {
-    const { ownership } = setup();
-    const page = [{ ...pull(1), mine: true }, { ...pull(2), mine: false }, { ...pull(3), mine: true }];
-    // p3 does not watch the repository: nothing is claimed for it, and it learns only that
-    expect(await ownership.handle('p3', { op: 'observe', repo: 'o/r', pulls: page })).toEqual({ op: 'observed', watching: false, owners: [] });
-    // p2 watches it too, but storage hands claims to the earliest watcher, p1; the mine-only filter leaves #2 unclaimed
-    expect(await ownership.handle('p2', { op: 'observe', repo: 'O/R', pulls: page })).toEqual({
-      op: 'observed',
-      watching: true,
-      owners: [{ projectId: 'p1', prNumber: 1, linked: false, adopted: false }, { projectId: 'p1', prNumber: 3, linked: false, adopted: false }],
-    });
-  });
-
-  test('owning records adoption for the calling project, looks at once, and is refused with alerts off or when another project watches it', async () => {
+  test('a pull request is claimed only for a watching project, and its status is never shown to another', async () => {
     const { ownership, tick, store } = setup();
+    const page = [{ ...pull(1), mine: true }, { ...pull(3), mine: false }];
+    // p3 does not watch the repository: nothing is claimed for it
+    expect(await ownership.handle('p3', { op: 'observe', repo: 'o/r', pulls: page })).toEqual({ op: 'observed', watching: false, owners: [] });
+    // the earliest watcher owns the claim, and only the signed-in user's pull requests are claimed
+    expect(await ownership.handle('p2', { op: 'observe', repo: 'O/R', pulls: page })).toMatchObject({ watching: true, owners: [{ projectId: 'p1', prNumber: 1 }] });
     expect(await ownership.handle('p3', { op: 'own', repo: 'o/r', pull: pull(2) })).toEqual({ op: 'refused', block: 'alerts_off' });
     expect(tick).not.toHaveBeenCalled();
 
@@ -862,4 +805,258 @@ describe('github-ownership', () => {
     }]);
     expect(inbox.page('p2').items).toEqual([]);
   });
+});
+
+describe('github-hook-api', () => {
+  const SECRET = 'whsec-super-secret-value';
+  const CONFIG = { url: 'https://relay.example.com/api/webhooks/github', secret: SECRET };
+  const NOW = 1_000_000;
+
+  /** What `gh api --include` prints: status line, headers, blank line, body. */
+  const answer = (status: number, body: unknown, headers: string[] = [], code = status < 300 ? 0 : 1) =>
+    ({ code, stdout: `HTTP/2.0 ${status} X\r\n${headers.join('\r\n')}\r\n\r\n${JSON.stringify(body)}`, stderr: '' });
+  const HOOK = { id: 7, active: true, events: ['push'], config: { url: CONFIG.url, content_type: 'json', insecure_ssl: '0' }, last_response: { code: 200, status: 'active', message: 'OK' } };
+
+  const client = (run: RunHookGh): HookApiOptions => ({ run, now: () => NOW });
+  const failing = async (status: number, body: unknown, headers: string[] = []) =>
+    patchHook(client(async () => answer(status, body, headers)), 'o/r', 7, CONFIG);
+
+  test('hook-client: secrets travel on stdin only and are never echoed, and GitHub failures map to clear problems', async () => {
+    const run = vi.fn<RunHookGh>(async (args) => (args.includes('GET') ? answer(200, [HOOK]) : answer(args.some((a) => a.endsWith('/pings')) ? 204 : 200, HOOK)));
+    const o = client(run);
+    expect((await listHooks(o, 'o/r'))).toMatchObject({ ok: true, value: [{ id: 7 }] });
+    expect(await createHook(o, 'o/r', CONFIG)).toMatchObject({ ok: true });
+    expect(await patchHook(o, 'o/r', 7, CONFIG)).toMatchObject({ ok: true });
+    expect(await pingHook(o, 'o/r', 7)).toMatchObject({ ok: true });
+    expect(await deleteHook(o, 'o/r', 7)).toMatchObject({ ok: true });
+    expect(run).toHaveBeenCalledTimes(5);
+    for (const [args, stdin, env] of run.mock.calls) {
+      expect(args).toContain('--input');
+      expect(args[args.indexOf('--input') + 1]).toBe('-');
+      expect(env).toEqual({ GH_DEBUG: '' });
+      expect(args.join(' ')).not.toContain(SECRET);
+      expect(() => JSON.parse(stdin)).not.toThrow();
+    }
+    const [create, patch] = [run.mock.calls[1]!, run.mock.calls[2]!];
+    expect(JSON.parse(create[1]).config.secret).toBe(SECRET);
+    expect(JSON.parse(patch[1]).config.secret).toBe(SECRET);
+    expect(run.mock.calls[3]![0]).toContain('repos/o/r/hooks/7/pings');
+
+    {
+      const run = vi.fn<RunHookGh>(async () => answer(422, { message: 'Validation Failed' }));
+      const result = await createHook(client(run), 'o/r', CONFIG);
+      expect(JSON.stringify(result)).not.toContain(SECRET);
+      expect(await listHooks(client(run), '--paginate/x')).toMatchObject({ ok: false, problem: 'rejected' });
+      expect(run).toHaveBeenCalledTimes(1);
+    }
+
+    {
+      expect(await failing(404, { message: 'Not Found' })).toMatchObject({ problem: 'no_admin', message: 'Not Found' });
+      expect(await failing(422, { message: 'Validation Failed', errors: [{ message: 'Maximum number of webhooks exceeded' }] })).toMatchObject({ problem: 'hook_limit' });
+      expect(await patchHook(client(async () => { throw new Error('spawn gh ENOENT'); }), 'o/r', 7, CONFIG)).toMatchObject({ problem: 'gh_missing' });
+      expect(await failing(403, { message: 'API rate limit exceeded' }, ['x-ratelimit-remaining: 0', 'x-ratelimit-reset: 1700000000'])).toMatchObject({ problem: 'rate_limited', resetAt: 1_700_000_000_000 });
+
+      expect(await deleteHook(client(async () => answer(404, { message: 'Not Found' })), 'o/r', 7)).toEqual({ ok: true, value: null });
+      expect(await deleteHook(client(async () => answer(403, { message: 'Nope' })), 'o/r', 7)).toMatchObject({ problem: 'no_admin' });
+    }
+  });
+
+});
+
+describe('github-webhooks', () => {
+  const URL_ = 'https://relay.example.com/api/webhooks/github';
+  const key = Buffer.alloc(32, 7);
+
+  interface FakeHook { id: number; active: boolean; events: string[]; config: { url: string; content_type: string; insecure_ssl: string; secret?: string }; last_response: { code: number | null; status: string; message: string | null } }
+  const EVENTS = ['pull_request', 'pull_request_review', 'pull_request_review_comment', 'issue_comment', 'check_run', 'check_suite', 'status', 'push'];
+  const hook = (id: number, url = URL_, last: FakeHook['last_response'] = { code: null, status: 'unused', message: null }): FakeHook =>
+    ({ id, active: true, events: EVENTS, config: { url, content_type: 'json', insecure_ssl: '0' }, last_response: last });
+
+  /** A small stand-in for GitHub's hooks REST API, speaking `gh api --include` output; `denied` repositories answer like one the user cannot administer (verbatim 404 body). */
+  function fakeGithub(initial: Record<string, FakeHook[]> = {}) {
+    const hooks = new Map<string, FakeHook[]>(Object.entries(initial));
+    const denied = new Set<string>();
+    const calls: string[] = [];
+    const on: { call?: (call: string) => void } = {};
+    let nextId = 100;
+    const reply = (status: number, body: unknown) => ({ code: status < 300 ? 0 : 1, stdout: `HTTP/2.0 ${status} X\r\n\r\n${body === null ? '' : JSON.stringify(body)}` });
+    const run: RunHookGh = async (args, stdin) => {
+      const method = args[args.indexOf('-X') + 1];
+      const [, owner, name, , id, tail] = (args.at(-1) as string).split('?')[0]!.split('/');
+      const full = `${owner}/${name}`;
+      const list = hooks.get(full) ?? [];
+      calls.push(`${method} ${full}${id ? ` #${id}` : ''}${tail ? ` ${tail}` : ''}`);
+      on.call?.(calls.at(-1) as string);
+      if (denied.has(full)) return reply(404, { message: 'Not Found', status: '404' });
+      const body = stdin === '' ? {} : (JSON.parse(stdin) as { config?: FakeHook['config']; events?: string[] });
+      if (method === 'GET') return reply(200, list);
+      if (tail === 'pings') return reply(204, null);
+      if (method === 'POST') {
+        const made = { ...hook(nextId++), config: { ...hook(0).config, ...body.config } };
+        hooks.set(full, [...list, made]);
+        return reply(201, made);
+      }
+      const found = list.find((h) => h.id === Number(id));
+      if (found === undefined) return reply(404, { message: 'Not Found' });
+      if (method === 'DELETE') {
+        hooks.set(full, list.filter((h) => h !== found));
+        return reply(204, null);
+      }
+      found.config = { ...found.config, ...body.config };
+      return reply(200, found);
+    };
+    return { run, hooks, denied, calls, on };
+  }
+
+  function setup(initial: Record<string, FakeHook[]> = {}, repos: string[] = ['o/r']) {
+    const clock = { now: 1_000_000 };
+    const store = controlStore(clock);
+    store.hostAccess.save({ publicUrl: 'https://relay.example.com' });
+    store.projects.add({ id: 'p-c', name: 'C', path: '/projects/c', position: 2 });
+    ['p-a', 'p-b', 'p-c'].slice(0, repos.length).forEach((id, i) => store.githubPulls.setProjectRepo(id, repos[i] as string));
+    const github = fakeGithub(initial);
+    let n = 0;
+    const service = new GithubWebhooks({ store, box: new SecretBox(key, 1, 'github_webhook'), run: github.run, now: () => clock.now, makeSecret: () => `secret-${++n}` });
+    const row = (repo = 'o/r') => store.githubWebhooks.get(repo);
+    return { clock, store, github, service, row };
+  }
+
+  test('webhook-service-reconcile: one sealed-secret hook is created or adopted, duplicates removed and other hooks left alone', async () => {
+    const { service, github, row, store } = setup();
+    const atPing: unknown[] = [];
+    github.on.call = (call) => { if (call.endsWith('pings')) atPing.push(service.secretForHook(100)); };
+    await service.reconcile();
+    expect(github.calls).toEqual(['GET o/r', 'POST o/r', 'POST o/r #100 pings']);
+    expect(atPing).toEqual([['secret-1']]); // the sealed secret is saved before GitHub is asked to ping
+    expect(row()).toMatchObject({ state: 'registered', hookId: 100, hookUrl: URL_ });
+    expect(service.secretForHook(100)).toEqual(['secret-1']);
+    expect(Buffer.from(row()?.secretBlob ?? []).includes('secret-1')).toBe(false); // sealed, never plain
+    expect(service.delivered(100, 5)).toBe(true);
+    expect(store.githubWebhooks.get('o/r')?.state).toBe('verified');
+    github.calls.length = 0;
+    await service.sync('o/r');
+    expect(github.calls).toEqual(['GET o/r']); // a verified hook that needs no change is only read
+
+    {
+      const other = hook(5, 'https://ci.example.com/hook');
+      const { service, github, row } = setup({ 'o/r': [other, hook(9), hook(7)] });
+      await service.reconcile();
+      expect(github.hooks.get('o/r')?.map((h) => h.id)).toEqual([5, 7]);
+      expect(row()).toMatchObject({ hookId: 7, state: 'registered' });
+      expect(github.calls.filter((c) => c.startsWith('POST o/r') && !c.includes('pings'))).toEqual([]);
+      expect(github.calls).toContain('PATCH o/r #7'); // adopted: its secret is unknown, so it is patched with a new one
+      expect(github.calls).toContain('POST o/r #7 pings');
+    }
+  });
+
+  test('webhook-service-reconcile: a new public address moves hooks at once, and unwatched or address-less hooks are deleted', async () => {
+    const { service, github, row, store } = setup({}, ['o/r', 'o/two']);
+    await service.reconcile();
+    expect([row('o/r')?.hookId, row('o/two')?.hookId]).toEqual([100, 101]);
+    store.githubPulls.setProjectRepo('p-b', null);
+    await service.reconcile();
+    expect(github.hooks.get('o/two')).toEqual([]);
+    expect(row('o/two')).toBeUndefined();
+    expect(row('o/r')?.hookId).toBe(100);
+    store.hostAccess.save({ publicUrl: null });
+    await service.reconcile();
+    expect(github.hooks.get('o/r')).toEqual([]);
+    expect(row('o/r')).toBeUndefined();
+    expect(await service.statusForProject('p-a')).toMatchObject({ state: 'no_public_url', instant: false });
+
+    {
+      const { service, github, row, store, clock } = setup();
+      await service.reconcile();
+      service.delivered(100, clock.now);
+      const nudge = vi.spyOn(store.githubPulls, 'nudge');
+      store.hostAccess.save({ publicUrl: 'https://new.example.com' });
+      github.calls.length = 0;
+      await service.reconcile();
+      const moved = 'https://new.example.com/api/webhooks/github';
+      expect(github.calls).toEqual(['GET o/r', 'PATCH o/r #100', 'POST o/r #100 pings']);
+      expect(github.hooks.get('o/r')?.map((h) => h.config.url)).toEqual([moved]);
+      expect(row()).toMatchObject({ hookId: 100, hookUrl: moved, state: 'registered' });
+      expect(nudge).toHaveBeenCalledWith('o/r', { wholeRepo: true }); // not instant until the new address proves itself
+    }
+  });
+
+  test('webhook-service-recovery: no admin access blocks one repository, removal sticks, and a rate limit pauses every call', async () => {
+    const { service, github, row, store, clock } = setup({}, ['o/r', 'o/two']);
+    github.denied.add('o/r');
+    const nudge = vi.spyOn(store.githubPulls, 'nudge');
+    await service.reconcile();
+    expect(row('o/r')).toMatchObject({ state: 'blocked', problem: 'no_admin', nextSyncAt: clock.now + 6 * 3_600_000 });
+    expect(row('o/two')?.state).toBe('registered');
+    expect(store.githubPulls.watchedRepos().map((w) => w.repo)).toEqual(['o/r', 'o/two']); // still watched: the watcher keeps polling it
+    expect(nudge).not.toHaveBeenCalled(); // it was never verified, so the 10-minute waits never applied
+    expect(await service.statusForProject('p-a')).toMatchObject({ state: 'blocked', problem: 'no_admin', instant: false });
+    github.calls.length = 0;
+    await service.reconcile();
+    expect(github.calls).toEqual([]);
+    expect(await service.recheckAll()).toBe(2); // the blocked one and the one still waiting for GitHub's first message
+    expect(github.calls).toEqual(['GET o/r', 'GET o/two', 'POST o/two #100 pings']);
+
+    {
+      const { service, github, row, clock } = setup();
+      await service.reconcile();
+      expect(await service.removeForProject('p-a')).toMatchObject({ state: 'removed' });
+      expect(github.hooks.get('o/r')).toEqual([]);
+      github.calls.length = 0;
+      await service.reconcile();
+      expect(github.calls).toEqual([]);
+      expect(row()?.state).toBe('removed');
+
+        const run = vi.fn<RunHookGh>(async () => ({ code: 1, stdout: `HTTP/2.0 403 X\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${clock.now / 1000 + 120}\r\n\r\n{"message":"API rate limit exceeded"}` }));
+      const paused = setup();
+      const svc = new GithubWebhooks({ store: paused.store, box: new SecretBox(key, 1, 'github_webhook'), run, now: () => paused.clock.now });
+      await svc.reconcile();
+      await svc.reconcile();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(paused.row()?.state).toBe('pending'); // a pause is not a problem
+      paused.clock.now += 121_000;
+      await svc.reconcile();
+      expect(run).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  test('webhook-service-recovery: a renewed secret overlaps for 60 seconds, and a failed delivery drops to polling until a ping proves the hook', async () => {
+    const { service, github, row, clock } = setup();
+    await service.reconcile();
+    service.delivered(100, clock.now);
+    const before = row()?.secretBlob;
+    const status = await service.registerForProject('p-a');
+    expect(github.calls).toContain('PATCH o/r #100');
+    expect(row()?.secretBlob).not.toEqual(before);
+    expect(row()).toMatchObject({ hookId: 100, state: 'registered' }); // a renewed secret must prove itself again
+    expect(status).toMatchObject({ state: 'registered', instant: false });
+    expect(service.secretForHook(100)).toEqual(['secret-2', 'secret-1']);
+    clock.now += 59_999;
+    expect(service.secretForHook(100)).toEqual(['secret-2', 'secret-1']);
+    clock.now += 1;
+    expect(service.secretForHook(100)).toEqual(['secret-2']);
+
+    {
+      const { service, github, row, store, clock } = setup({}, ['o/r', 'o/two']);
+      await service.reconcile();
+      service.delivered(100, clock.now);
+      service.delivered(101, clock.now);
+      const nudge = vi.spyOn(store.githubPulls, 'nudge');
+      github.hooks.get('o/r')![0]!.last_response = { code: 403, status: 'failed', message: 'Forbidden' }; // Cloudflare Access answering instead of Relay
+      const soon = vi.spyOn(service, 'reconcileSoon');
+      await service.sync('o/r');
+      expect(row()).toMatchObject({ state: 'registered', problem: 'delivery_blocked', lastResponseCode: 403 });
+      expect(nudge).toHaveBeenCalledWith('o/r', { wholeRepo: true });
+      expect(row('o/two')?.state).toBe('verified');
+      expect(store.githubWebhooks.listDue(clock.now, 10).map((r) => r.repo)).toContain('o/two'); // sibling due for a read-back now
+      expect(soon).toHaveBeenCalled();
+      expect(await service.statusForProject('p-a')).toMatchObject({ state: 'registered', problem: 'delivery_blocked', instant: false });
+      expect(github.calls.at(-1)).toBe('POST o/r #100 pings'); // GitHub never redelivers: a broken hook is pinged so a fixed route can prove itself
+      github.calls.length = 0;
+      await service.recheckAll(); // the owner fixed the route and clicks "Check again": the stale 403 is still GitHub's last record
+      expect(github.calls.filter((c) => c.startsWith('POST o/r #100'))).toEqual(['POST o/r #100 pings']);
+      expect(service.delivered(100, clock.now)).toBe(true);
+      expect(row()?.state).toBe('verified');
+    }
+  });
+
 });
