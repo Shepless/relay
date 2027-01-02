@@ -2,7 +2,7 @@
 // the worker opens outward, the capability profile it reports, and a project's choice of where its work runs. Pure.
 // The socket is the session (when it closes, both sides drop its jobs), so there are no sequence numbers or acks.
 
-import { MAX_PROJECT_CHECKS, normalizeCheckCwd } from './checks';
+import { MAX_PROJECT_CHECKS, normalizeCheckCwd, normalizeCheckName } from './checks';
 import { isId, type JobId, type WorkerId } from './ids';
 import { count, runId, runner } from './rpc/common';
 import { toolName } from './environment';
@@ -200,13 +200,17 @@ const checkFolder = branded('normalized repository-relative folder', (value: str
   const folder = normalizeCheckCwd(value);
   return folder.ok && folder.cwd === value;
 });
+const checkName = branded('normalized check name', (value: string): value is string => {
+  const label = normalizeCheckName(value);
+  return label.ok && label.name === value;
+});
 
 /** What a job runs. A check brings its commands; an agent turn names only the tool, launched with the worker's own settings. */
 const work = discriminated(
   'kind',
   object({
     kind: literal('check'),
-    checks: refine(listOf(object({ cwd: checkFolder, command: text(4000) }), MAX_PROJECT_CHECKS), (checks) => (checks.length > 0 ? null : 'expected a check')),
+    checks: refine(listOf(object({ cwd: checkFolder, command: text(4000), name: optional(checkName) }), MAX_PROJECT_CHECKS), (checks) => (checks.length > 0 ? null : 'expected a check')),
     timeoutMs: number({ integer: true, min: 1 }),
   }),
   object({ kind: literal('agent'), runner }),
@@ -290,7 +294,7 @@ const measured = nullable(number({ min: 0 }));
 /** How a check job's commands ended, in order. A log stays on the worker, so none is named. */
 export const workerCheckReport = object({
   ran: listOf(object({
-    check: object({ cwd: checkFolder, command: string(1) }),
+    check: object({ cwd: checkFolder, command: string(1), name: optional(checkName) }),
     result: object({
       passed: boolean(),
       classification: oneOf(['passed', 'tests_failed', 'did_not_run', 'timed_out']),

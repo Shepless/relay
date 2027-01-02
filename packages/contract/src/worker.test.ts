@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  missingInstallableTools, parseServerFrame, workerAgentInput, workerCheckInput, WORKER_PROVISIONABLE_TOOLS, parseWorkerFrame, WORKER_LIMITS,
+  missingInstallableTools, parseServerFrame, workerAgentInput, workerCheckInput, workerCheckReport, WORKER_PROVISIONABLE_TOOLS, parseWorkerFrame, WORKER_LIMITS,
   type JobId, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerId,
 } from './index';
 
@@ -90,4 +90,24 @@ test('job payloads carry the project Setup and its local files, never a build re
   expect(workerAgentInput.safeParse({ ...payload, inputs: [] }).ok).toBe(true);
   expect(workerCheckInput.safeParse({ parallel: false, recipe: { install: [], copy: [], link: [] }, staged: [] }).ok).toBe(false);
   expect(workerCheckInput.safeParse({ ...payload, parallel: false, projectId: '../escape' }).ok).toBe(false);
+});
+
+test('a check keeps its optional name on the way to a worker and back', () => {
+  const named = { cwd: 'web', command: 'npm test', name: 'unit' };
+  const unnamed = { cwd: '.', command: 'npm run lint' };
+  const start = (checks: unknown[]) => ({ ...check, work: { ...check.work, checks } });
+  const report = (checks: unknown[]) => ({
+    ran: checks.map((item) => ({
+      check: item,
+      result: { passed: true, classification: 'passed', exitCode: 0, signal: null, output: '', summary: 'Passed', counts: null, durationMs: 1 },
+    })),
+    collided: false,
+  });
+
+  expect(fromServer(start([named, unnamed]))).toStrictEqual({ ok: true, frame: start([named, unnamed]) });
+  expect(workerCheckReport.safeParse(report([named, unnamed]))).toStrictEqual({ ok: true, value: report([named, unnamed]) });
+  for (const name of ['', ' unit ', 'Unit', 'two words']) {
+    expect(fromServer(start([{ ...named, name }])).ok, name).toBe(false);
+    expect(workerCheckReport.safeParse(report([{ ...named, name }])).ok, name).toBe(false);
+  }
 });
