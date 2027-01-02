@@ -19,7 +19,8 @@ async function repositoryStatus(repo: string | undefined, target: string | null)
     // HEAD also covers an unborn branch. A different checkout must not decide target readiness.
     const base = target === null || head === `refs/heads/${target}` ? 'HEAD'
       : (await runGit(repo, ['--no-replace-objects', 'rev-parse', '--verify', `refs/heads/${target}^{commit}`], signal)).trim();
-    const { hasCode } = await draftOwners(repo, base, signal);
+    // The scan times out on standing still, not on this short budget for the two lookups above.
+    const { hasCode } = await draftOwners(repo, base);
     return { branch, hasCode };
   } catch {
     return { branch: target, hasCode: null };

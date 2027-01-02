@@ -1,8 +1,9 @@
-import { DIFF_LIMITS, subsystemOwners, type SubsystemOwner } from '@relay-v3/contract';
+import { subsystemOwners, type SubsystemOwner } from '@relay-v3/contract';
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { BATCH_BYTES, FRAME_BYTES, listTree, readBlobs, type BlobEntry } from '../git/blobs';
+import { progressDeadline } from '../git/deadline';
 import { offlineGit } from '../git/git';
 import { matchSource } from './match';
 import { isReservedPath, isTestOrFixturePath } from './paths';
@@ -20,7 +21,7 @@ function skipDraftPath(path: string) {
   return isReservedPath(path) || isTestOrFixturePath(path) || nonCode.test(path) || metadata.test(path) || hostingMetadata.test(path);
 }
 
-async function sample(repo: string, target: string, signal: AbortSignal) {
+async function sample(repo: string, target: string, signal: AbortSignal, progress: () => void) {
   const base = target === 'HEAD' ? await offlineGit.head(repo, signal) : target;
   if (base === null) return { files: [], incomplete: false };
   const tree = await listTree(repo, base, signal, DEFAULT_MAX_FILES);
@@ -41,7 +42,9 @@ async function sample(repo: string, target: string, signal: AbortSignal) {
   }
   const incomplete = tree.length > DEFAULT_MAX_FILES || selected.length < entries.size;
   const files: { path: string; bytes: Buffer }[] = [];
+  progress();
   await readBlobs(repo, selected, signal, (path, bytes) => {
+    progress();
     if (!bytes.includes(0) && isUtf8(bytes)) files.push({ path, bytes });
   });
   return { files, incomplete };
@@ -87,7 +90,7 @@ function folderOf(path: string) {
   return path.slice(0, path.lastIndexOf('/') + 1) || path;
 }
 
-async function propose(files: { path: string; bytes: Buffer }[], signal: AbortSignal) {
+async function propose(files: { path: string; bytes: Buffer }[], signal: AbortSignal, progress: () => void) {
   const rows: SubsystemOwner[] = [];
   const used = new Set<string>();
   const counts = new Map<string, number>();
@@ -109,6 +112,7 @@ async function propose(files: { path: string; bytes: Buffer }[], signal: AbortSi
       }
       await setImmediate();
       signal.throwIfAborted();
+      progress();
       const text = bytes.toString('utf8', 0, 16 * 1024);
       if (!text.trim() && !bytes.toString('utf8').trim()) continue;
       hasCode = true;
@@ -126,17 +130,19 @@ async function propose(files: { path: string; bytes: Buffer }[], signal: AbortSi
 
 /** Draft from the current commit or a pinned target. Only a complete negative scan can defer setup. */
 export async function draftOwners(repo: string, target = 'HEAD', signal?: AbortSignal): Promise<Draft> {
-  const deadline = AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs);
-  const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const deadline = progressDeadline(signal);
+  const stop = deadline.signal;
   try {
     stop.throwIfAborted();
-    const { files, incomplete } = await sample(repo, target, stop);
-    const result = await propose(files, stop);
+    const { files, incomplete } = await sample(repo, target, stop, deadline.progress);
+    const result = await propose(files, stop, deadline.progress);
     stop.throwIfAborted();
     if (!result.hasCode && incomplete) throw new Error('Incomplete scan');
     return result;
   } catch {
     signal?.throwIfAborted();
-    return { hasCode: null, rows: [], error: deadline.aborted ? 'Repository scan timed out.' : 'Could not inspect the repository.' };
+    return { hasCode: null, rows: [], error: deadline.expired.aborted ? 'Repository scan timed out.' : 'Could not inspect the repository.' };
+  } finally {
+    deadline.done();
   }
 }

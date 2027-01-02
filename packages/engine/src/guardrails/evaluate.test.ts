@@ -49,8 +49,11 @@ test('five-rule-eval keeps only surviving outside spans, including repeated call
     path, before: null, status: 'A', after: { mode: '100644', oid: '', bytes: Buffer.from('connect(a);'.repeat(9)) },
   }));
   expect(evaluateGuardrails({ changes: changes.slice(0, 1) }, owners, tree, midnight)).toHaveLength(576);
-  expect(() => evaluateGuardrails({ changes }, owners, tree, midnight))
-    .toThrow('Guardrail findings exceed');
+  // Past the listed 1,024 the rest are counted, never turned into a check that did not run.
+  const capped = createGuardrailEvaluator(owners, tree, midnight);
+  changes.forEach(capped.checkChange);
+  expect(capped.findings).toHaveLength(1024);
+  expect(capped.omitted()).toBe(128);
 });
 
 test('test and fixture paths exempt only outside uses', () => {
@@ -148,4 +151,26 @@ test('a diff over 8 MiB is inspected in chunks, with violations in the last file
   expect(findings.map(({ rule, path }) => [rule, path])).toEqual([
     ['pure', 'src/db/z.ts'], ['migration', 'z/migrations/001_init'], ['shim', 'z/shim.ts'],
   ]);
+});
+
+test('source files over 2 MiB are checked in pieces, past the old limit and across piece edges', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  // Calls, block comments and template text long enough that piece edges fall inside every kind of them.
+  const block = '/* connect(comment) ' + 'y'.repeat(2_000) + ' */\nconst t = `connect(quoted) ${run(`a`)}\n`;\n';
+  const filler = block.repeat(1_500);
+  const minified = 'value(1);'.repeat(300_000);
+  const old = 'connect(kept);\n' + filler + 'connect(moved);\n';
+  const from = commit(repo, { 'big.ts': old, 'min.js': minified });
+  const to = commit(repo, {
+    'big.ts': 'connect(moved);\n' + filler + 'connect(kept);\nconnect(added); // compat: remove 2028-02-29\n',
+    'min.js': minified + 'connect(tail);',
+  });
+  expect(Buffer.byteLength(filler)).toBeGreaterThan(2 * 1024 * 1024);
+  const { checkChange, findings } = createGuardrailEvaluator([owner], tree, midnight);
+  const result = await visitGuardChanges(repo, from, to, new AbortController().signal, checkChange);
+  expect(result).toEqual({ complete: true });
+  const line = old.split('\n').length;
+  expect(findings.map(hit => hit.rule === 'outside' || hit.rule === 'shim' ? [hit.rule, hit.path, hit.line, hit.column] : hit))
+    .toEqual([['shim', 'big.ts', line, 17], ['outside', 'big.ts', line, 1], ['outside', 'min.js', 1, minified.length + 1]]);
 });

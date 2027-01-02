@@ -3,7 +3,7 @@ import type { OwnersStore } from '@relay-v3/storage';
 import { setImmediate } from 'node:timers/promises';
 import { gitRecords, gitTest, runGit, type GitProject } from '../git/git';
 import { visitGuardChanges, type GuardChange as Change } from '../git/guard-input';
-import { matchSource } from './match';
+import { matchSide } from './pieces';
 import { rulesFor } from './rules';
 
 type Snapshot = ReturnType<OwnersStore['read']>;
@@ -34,22 +34,17 @@ async function landings(repo: string, base: string, target: string, signal: Abor
   return commits.length ? commits : null;
 }
 
-function applyChange(rows: Snapshot['rows'], totals: Map<string, Map<string, number>>, change: Change) {
+async function applyChange(rows: Snapshot['rows'], totals: Map<string, Map<string, number>>, change: Change) {
   const { path, before, after } = change;
   const { outside } = rulesFor(path, rows);
   const patterns = [...outside.keys()];
   if (!patterns.length) return;
   const delta = new Map<string, number>();
-  function add(side: Change['after'], sign: number) {
-    if (!side?.mode.startsWith('100') || side.skipped) return;
-    if (!side.bytes) throw new Error('Missing target file');
-    if (side.bytes.includes(0)) return;
-    for (const { pattern } of matchSource(path, side.bytes.toString('utf8'), patterns).occurrences) {
-      delta.set(pattern, (delta.get(pattern) ?? 0) + sign);
-    }
-  }
-  add(before, -1);
-  add(after, 1);
+  const add = (side: Change['after'], sign: number) => matchSide(path, side, patterns, ({ occurrences }) => {
+    for (const { pattern } of occurrences) delta.set(pattern, (delta.get(pattern) ?? 0) + sign);
+  });
+  await add(before, -1);
+  await add(after, 1);
   for (const [pattern, changeCount] of delta) {
     for (const row of outside.get(pattern)!) {
       const counts = totals.get(row.id)!;
@@ -90,7 +85,7 @@ export async function reconcileOwners(store: OwnersStore, project: Pick<GitProje
     // Totals are only persisted below, after the whole commit was read.
     const input = await visitGuardChanges(repoDir, from, commit, signal, async change => {
       signal.throwIfAborted();
-      applyChange(rows, totals, change);
+      await applyChange(rows, totals, change);
       await setImmediate();
     });
     if (!input.complete) {

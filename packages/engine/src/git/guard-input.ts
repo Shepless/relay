@@ -1,15 +1,17 @@
-import { DIFF_LIMITS } from '@relay-v3/contract';
 import { extname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { TextDecoder } from 'node:util';
-import { gitBlobHasNul, runGitBytes } from './git';
+import { WHOLE_FILE_BYTES } from './blobs';
+import { progressDeadline } from './deadline';
+import { gitBlobHasNul, offlineGit, runGitBytes } from './git';
 
 const MAX_FIELD_BYTES = 4096;
 const MAX_LISTING_BYTES = 8 * 1024 * 1024;
-const MAX_BLOB_BYTES = 2 * 1024 * 1024;
 /** File contents held at once. Both sides of any one change always fit. */
-const CHUNK_BYTES = 2 * MAX_BLOB_BYTES;
-/** Files refused when too large to inspect. Wider than the languages the architecture map reads. */
+const CHUNK_BYTES = 2 * WHOLE_FILE_BYTES;
+/** Path arguments handed to one `ls-tree`. */
+const MAX_ARGUMENT_BYTES = 64 * 1024;
+/** Files still held to the text rules when too large to hold whole. Wider than the languages the architecture map reads. */
 const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte', '.astro',
   '.py', '.go', '.rs', '.java', '.kt', '.kts', '.scala',
@@ -20,13 +22,15 @@ const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_OPTIONS = ['--no-replace-objects', '--no-optional-locks'];
 
 type Entry = { mode: string; oid: string };
-/** `skipped` marks a file too large to scan: its path and mode are still checked. */
-type Side = Entry & { bytes: Buffer | null; skipped?: true };
+/** A file too large to hold whole: `read` yields it in chunks, or null when it is binary. */
+type Large = { source: boolean; read: () => Promise<AsyncIterable<Buffer> | null> };
+export type GuardSide = Entry & { bytes: Buffer | null; large?: Large };
+type Side = GuardSide;
 export type GuardChange = { path: string; status: string; before: Side | null; after: Side | null };
 type RawChange = { path: string; status: string; before: Entry | null; after: Entry | null };
 
 function checkPath(path: string): void {
-  if (/^[a-z]:/i.test(path) || path.includes('\\') || path.includes('\0') ||
+  if (/^[a-z]:/i.test(path) || path.includes('\\') || path.includes('\0') || path.includes('\uFFFD') ||
       path.split('/').some(part => !part || part === '.' || part === '..' || /^\.git$/i.test(part))) {
     throw new Error('Unsafe repository path or link target');
   }
@@ -39,37 +43,34 @@ function entry(mode: string, oid: string): Entry | null {
   return { mode, oid };
 }
 
-async function parseDiff(raw: Buffer, stop: AbortSignal) {
-  const changes: RawChange[] = [];
-  const ids = new Set<string>();
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  let offset = 0;
-  function field(): string {
-    const end = raw.indexOf(0, offset);
-    if (end < 0 || end - offset > MAX_FIELD_BYTES) throw new Error('Truncated or oversized Git diff field');
-    const value = decoder.decode(raw.subarray(offset, end));
-    offset = end + 1;
-    return value;
-  }
-  while (offset < raw.length) {
-    if (changes.length && changes.length % 128 === 0) await setImmediate();
-    stop.throwIfAborted();
-    if (changes.length >= DIFF_LIMITS.maxPaths) throw new Error('Too many changed paths');
-    const header = /^:(\d{6}) (\d{6}) ([a-f0-9]+) ([a-f0-9]+) ([ADMT])$/.exec(field());
-    if (!header) throw new Error('Invalid raw Git status');
-    const path = field();
-    checkPath(path);
-    const before = entry(header[1]!, header[3]!);
-    const after = entry(header[2]!, header[4]!);
-    const status = header[5]!;
-    if ((before === null) !== (status === 'A') || (after === null) !== (status === 'D')) throw new Error('Inconsistent Git status');
-    changes.push({ path, status, before, after });
-    for (const side of [before, after]) {
-      // A gitlink names a commit in another repository, never a local file.
-      if (side && side.mode !== '160000') ids.add(side.oid);
+/** Turn the paged records (a status header, then its path) into pages of changes. */
+async function* changePages(pages: AsyncIterable<string[]>) {
+  let header: string | undefined;
+  for await (const records of pages) {
+    const changes: RawChange[] = [];
+    for (const record of records) {
+      if (record.length > MAX_FIELD_BYTES || Buffer.byteLength(record) > MAX_FIELD_BYTES) throw new Error('Oversized Git diff field');
+      if (header === undefined) {
+        header = record;
+        continue;
+      }
+      changes.push(parseChange(header, record));
+      header = undefined;
     }
+    if (changes.length) yield changes;
   }
-  return { changes, ids };
+  if (header !== undefined) throw new Error('Truncated Git diff');
+}
+
+function parseChange(header: string, path: string): RawChange {
+  const fields = /^:(\d{6}) (\d{6}) ([a-f0-9]+) ([a-f0-9]+) ([ADMT])$/.exec(header);
+  if (!fields) throw new Error('Invalid raw Git status');
+  checkPath(path);
+  const before = entry(fields[1]!, fields[3]!);
+  const after = entry(fields[2]!, fields[4]!);
+  const status = fields[5]!;
+  if ((before === null) !== (status === 'A') || (after === null) !== (status === 'D')) throw new Error('Inconsistent Git status');
+  return { path, status, before, after };
 }
 
 async function readSizes(cwd: string, ids: Set<string>, stop: AbortSignal): Promise<Map<string, number>> {
@@ -105,22 +106,14 @@ function parseBatch(batch: Buffer, ids: Iterable<string>): Map<string, Buffer> {
   return blobs;
 }
 
-const byteLimit = (mode: string) => mode === '120000' ? MAX_FIELD_BYTES : MAX_BLOB_BYTES;
+const byteLimit = (mode: string) => mode === '120000' ? MAX_FIELD_BYTES : WHOLE_FILE_BYTES;
 
-/** Refuse, before any change is visited, a resulting link or source file that is too large to inspect. */
-async function checkSizes(cwd: string, changes: RawChange[], sizes: Map<string, number>, stop: AbortSignal) {
-  for (const { path, after } of changes) {
-    if (!after || after.mode === '160000' || sizes.get(after.oid)! <= byteLimit(after.mode)) continue;
-    if (after.mode === '120000') throw new Error('Unsafe symbolic link size');
-    // Anything without a known source extension is an asset. Lowercased so that renaming to .TS is no way around.
-    if (!SOURCE_EXTENSIONS.has(extname(path.toLowerCase())) || await gitBlobHasNul(cwd, after.oid, stop)) continue;
-    throw new Error(`Source file ${JSON.stringify(path)} exceeds the check limit of ${MAX_BLOB_BYTES} bytes`);
-  }
-}
+type Reader = (oid: string) => Large['read'];
 
 /** Yield the changes with their contents, holding at most CHUNK_BYTES of blobs at a time. */
-async function* loadChanges(cwd: string, changes: RawChange[], sizes: Map<string, number>, stop: AbortSignal) {
-  // A gitlink names a commit in another repository, and an oversized blob is never loaded.
+async function* loadChanges(cwd: string, changes: RawChange[], sizes: Map<string, number>, reader: Reader,
+  stop: AbortSignal) {
+  // A gitlink names a commit in another repository, and an oversized blob is never held whole.
   const loadable = (side: Entry) => side.mode !== '160000' && sizes.get(side.oid)! <= byteLimit(side.mode);
   for (let start = 0, end = 0; start < changes.length; start = end) {
     const ids = new Set<string>();
@@ -136,16 +129,21 @@ async function* loadChanges(cwd: string, changes: RawChange[], sizes: Map<string
     // Each object adds a short header line and a newline to Git's output.
     const blobs = ids.size ? parseBatch(await runGitBytes(cwd, [...GIT_OPTIONS, 'cat-file', '--batch'], stop,
       bytes + ids.size * 128, [...ids].join('\n') + '\n'), ids) : new Map<string, Buffer>();
-    function materialize(side: Entry | null): Side | null {
+    function materialize(path: string, side: Entry | null): Side | null {
       if (!side) return null;
       if (side.mode === '160000') return { ...side, bytes: null };
-      if (!loadable(side)) return { ...side, bytes: null, skipped: true };
+      if (!loadable(side)) {
+        // Lowercased so that renaming to .TS is no way around the text rules.
+        const source = SOURCE_EXTENSIONS.has(extname(path.toLowerCase()));
+        return { ...side, bytes: null, large: { source, read: reader(side.oid) } };
+      }
       const content = blobs.get(side.oid);
       if (!content) throw new Error('Missing Git blob');
       return { ...side, bytes: content };
     }
-    for (const change of changes.slice(start, end)) {
-      yield { ...change, before: materialize(change.before), after: materialize(change.after) };
+    for (const { path, status, before, after } of changes.slice(start, end)) {
+      if (after?.mode === '120000' && !loadable(after)) throw new Error('Unsafe symbolic link size');
+      yield { path, status, before: materialize(path, before), after: materialize(path, after) };
     }
   }
 }
@@ -170,25 +168,29 @@ function* linkComponents(path: string, bytes: Buffer | null, decoder: TextDecode
   }
 }
 
-async function checkLinks(cwd: string, tree: string, changes: RawChange[], targets: Map<string, Buffer>,
-  stop: AbortSignal): Promise<void> {
-  const regular = new Set(changes.filter(c => c.after?.mode.startsWith('100')).map(c => c.path));
+async function checkLinks(cwd: string, tree: string, targets: Map<string, Buffer>, stop: AbortSignal,
+  progress: () => void): Promise<void> {
   const paths = new Set<string>();
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   let argumentBytes = 0;
   let links = 0;
-  for (const { path, after } of changes) {
-    if (after?.mode !== '120000') continue;
+  async function flush() {
+    await checkTreeComponents(cwd, tree, paths, stop);
+    paths.clear();
+    argumentBytes = 0;
+    progress();
+  }
+  for (const [path, target] of targets) {
     if (++links % 128 === 0) await setImmediate();
     stop.throwIfAborted();
-    for (const component of linkComponents(path, targets.get(path) ?? null, decoder)) {
-      if (regular.has(component) || paths.has(component)) continue;
+    for (const component of linkComponents(path, target, decoder)) {
+      if (paths.has(component)) continue;
       argumentBytes += Buffer.byteLength(component) + 1;
-      if (argumentBytes > 96 * 1024 || paths.size >= DIFF_LIMITS.maxPaths) throw new Error('Too many link components');
       paths.add(component);
+      if (argumentBytes >= MAX_ARGUMENT_BYTES) await flush();
     }
   }
-  await checkTreeComponents(cwd, tree, paths, stop);
+  await flush();
 }
 
 async function checkTreeComponents(cwd: string, tree: string, paths: Set<string>, stop: AbortSignal): Promise<void> {
@@ -213,39 +215,49 @@ async function checkTreeComponents(cwd: string, tree: string, paths: Set<string>
 /**
  * Compare immutable trees, passing each change to `visit` with its contents. Disabling rename detection keeps both
  * paths visible to migration and ownership checks. Only a complete result vouches for what was visited: links are
- * checked last. Errors thrown by `visit` propagate.
+ * checked last. Errors thrown by `visit` propagate. There is no limit on how much changed, only on standing still.
  */
 export async function visitGuardChanges(cwd: string, from: string, to: string, signal: AbortSignal,
   visit: (change: GuardChange) => void | Promise<void>): Promise<{ complete: true } | { complete: false; reason: string }> {
   signal.throwIfAborted();
-  const deadline = AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs);
-  const stop = AbortSignal.any([signal, deadline]);
+  const deadline = progressDeadline(signal);
+  const stop = deadline.signal;
+  const reader: Reader = oid => async () => {
+    if (await gitBlobHasNul(cwd, oid, stop)) return null;
+    return deadline.track(offlineGit.blob(cwd, oid, stop));
+  };
   let visitFailure: { error: unknown } | undefined;
   try {
     if (!OBJECT_ID.test(from) || !OBJECT_ID.test(to)) throw new Error('Expected pinned Git object IDs');
-    const raw = await runGitBytes(cwd, [...GIT_OPTIONS, 'diff', '--raw', '-z', '--no-abbrev', '--no-renames',
-      '--no-textconv', '--no-relative', '--ignore-submodules=none', from, to, '--'], stop, DIFF_LIMITS.maxTotalBytes);
-    const { changes, ids } = await parseDiff(raw, stop);
-    const sizes = await readSizes(cwd, ids, stop);
-    await checkSizes(cwd, changes, sizes, stop);
     const targets = new Map<string, Buffer>();
-    for await (const change of loadChanges(cwd, changes, sizes, stop)) {
+    for await (const changes of changePages(offlineGit.changes(cwd, from, to, stop))) {
+      deadline.progress();
       stop.throwIfAborted();
-      // Copied so a link target never keeps its whole chunk in memory.
-      if (change.after?.mode === '120000') targets.set(change.path, Buffer.from(change.after.bytes!));
-      try {
-        await visit(change);
-      } catch (error) {
-        visitFailure = { error };
-        throw error;
+      // A gitlink names a commit in another repository, never a local file.
+      const ids = new Set(changes.flatMap(c => [c.before, c.after])
+        .filter(side => side !== null && side.mode !== '160000').map(side => side!.oid));
+      const sizes = await readSizes(cwd, ids, stop);
+      for await (const change of loadChanges(cwd, changes, sizes, reader, stop)) {
+        stop.throwIfAborted();
+        // Copied so a link target never keeps its whole chunk in memory.
+        if (change.after?.mode === '120000') targets.set(change.path, Buffer.from(change.after.bytes!));
+        try {
+          await visit(change);
+        } catch (error) {
+          visitFailure = { error };
+          throw error;
+        }
+        deadline.progress();
       }
     }
-    await checkLinks(cwd, to, changes, targets, stop);
+    await checkLinks(cwd, to, targets, stop, deadline.progress);
     stop.throwIfAborted();
     return { complete: true };
   } catch (error) {
     signal.throwIfAborted();
     if (visitFailure) throw visitFailure.error;
-    return { complete: false, reason: deadline.aborted ? 'Git check timed out' : String(error) };
+    return { complete: false, reason: deadline.expired.aborted ? 'Git check timed out' : String(error) };
+  } finally {
+    deadline.done();
   }
 }

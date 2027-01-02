@@ -1,9 +1,14 @@
 import type { SubsystemOwner } from '@relay-v3/contract';
+import { createHash } from 'node:crypto';
 import type { GuardChange } from '../git/guard-input';
 import { matchSource } from './match';
+import { matchSide } from './pieces';
 import { rulesFor, type Rules } from './rules';
 
 type Input = { changes: readonly GuardChange[] };
+const MAX_FINDINGS = 1024;
+/** Tokens of a span that tell two calls apart in a file compared in pieces. */
+const KEY_TOKENS = 64;
 type Source = ReturnType<typeof matchSource>;
 type Hit = Source['occurrences'][number];
 type Finding =
@@ -38,7 +43,7 @@ function migration(path: string) {
 }
 
 function text(side: GuardChange['after']) {
-  if (!side || !regular(side.mode) || side.skipped) return '';
+  if (!side || !regular(side.mode) || side.large) return '';
   if (!side.bytes) throw new Error('Missing guardrail input');
   return side.bytes.includes(0) ? '' : side.bytes.toString('utf8');
 }
@@ -202,26 +207,74 @@ function checkOccurrences(next: Source, before: GuardChange['before'],
 }
 
 /**
+ * The same rules for a file too large to compare token by token: both versions are read in pieces, and an outside
+ * use survives when the old file held the same call or import, wherever it was.
+ */
+async function checkLarge({ path, before, after }: GuardChange, { outside, pure }: ReturnType<typeof rulesFor>, now: number,
+  report: (finding: Finding) => void, progress: () => void) {
+  const patterns = [...outside.keys(), ...pure.keys()];
+  const known = new Map<string, number>();
+  const key = (tokens: readonly string[], { pattern, start, end }: Hit) => createHash('sha256')
+    .update(JSON.stringify([pattern, end - start, tokens.slice(start, Math.min(end, start + KEY_TOKENS))])).digest('base64');
+  if (outside.size) {
+    await matchSide(path, before, [...outside.keys()], ({ tokens, occurrences }) => {
+      progress();
+      for (const hit of occurrences) {
+        const span = key(tokens, hit);
+        known.set(span, (known.get(span) ?? 0) + 1);
+      }
+    });
+  }
+  function survived(tokens: readonly string[], hit: Hit) {
+    const span = key(tokens, hit);
+    const left = known.get(span);
+    if (left) known.set(span, left - 1);
+    return !!left;
+  }
+  await matchSide(path, after, patterns, ({ tokens, occurrences, shims }) => {
+    progress();
+    for (const shim of shims) {
+      if (shim.expiresAt === null || shim.expiresAt <= now) report({ rule: 'shim', path, ...shim });
+    }
+    for (const hit of occurrences) {
+      const { pattern, line, column } = hit;
+      const outsideOwners = outside.get(pattern);
+      if (outsideOwners && !survived(tokens, hit)) {
+        for (const { job, paths } of outsideOwners) report({ rule: 'outside', path, line, column, pattern, job, paths });
+      }
+      for (const { job, paths } of pure.get(pattern) ?? []) report({ rule: 'pure', path, line, column, pattern, job, paths });
+    }
+  });
+}
+
+/**
  * Supply the destination HEAD → candidate diff and candidate Git modes for
  * every declared path and ancestor. Pure roots carry their literal I/O imports
  * and calls (e.g. fetch(, Date.now(), new Date(), Math.random()) as approved data.
  */
 export function createGuardrailEvaluator(owners: readonly SubsystemOwner[],
-  modes: ReadonlyMap<string, string>, now: number) {
+  modes: ReadonlyMap<string, string>, now: number, progress: () => void = () => {}) {
   if (!Number.isFinite(now)) throw new Error('Invalid guardrail clock');
   const findings: Finding[] = [];
+  let omitted = 0;
   function report(finding: Finding) {
-    if (findings.length >= 1024) throw new Error('Guardrail findings exceed the check budget');
-    findings.push(finding);
+    if (findings.length < MAX_FINDINGS) findings.push(finding);
+    else omitted++;
   }
   for (const owner of owners) {
     for (const path of new Set([...owner.paths, ...owner.pureRoots.map(root => root.path)])) {
       if (!present(path, modes)) report({ rule: 'owner', path, job: owner.job });
     }
   }
-  function checkChange({ path, before, after }: GuardChange) {
+  /** Returns a promise only for a file that has to be read in pieces; await it before the next change. */
+  function checkChange(change: GuardChange): void | Promise<void> {
+    const { path, before, after } = change;
     // --no-renames exposes a rename away as a deletion, including binary entries.
     if (before && migration(path)) report({ rule: 'migration', path });
+    // Oversized files that are not source code are assets: only their path and mode are checked.
+    if (after && regular(after.mode) && (after.large ? after.large.source : before?.large)) {
+      return checkLarge(change, rulesFor(path, owners), now, report, progress);
+    }
     const source = text(after);
     if (!source) return;
     const rules = rulesFor(path, owners);
@@ -231,12 +284,15 @@ export function createGuardrailEvaluator(owners: readonly SubsystemOwner[],
     }
     checkOccurrences(next, before, rules, report);
   }
-  return { checkChange, findings };
+  /** `omitted` counts violations found beyond the ones listed. */
+  return { checkChange, findings, omitted: () => omitted };
 }
 
 export function evaluateGuardrails(input: Input, owners: readonly SubsystemOwner[],
   modes: ReadonlyMap<string, string>, now: number): Finding[] {
   const { checkChange, findings } = createGuardrailEvaluator(owners, modes, now);
-  input.changes.forEach(checkChange);
+  for (const change of input.changes) {
+    if (checkChange(change)) throw new Error('A file read in pieces needs createGuardrailEvaluator');
+  }
   return findings;
 }

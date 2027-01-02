@@ -3,6 +3,8 @@ import { offlineGit } from './git';
 
 const objectId = /^(?!0+$)[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 export const BATCH_BYTES = 8 * 1024 * 1024;
+/** Rule checks and owner scans hold a text file whole up to this size and read a larger one in pieces. */
+export const WHOLE_FILE_BYTES = 2 * 1024 * 1024;
 // Covers a SHA-256 header, decimal size and both newlines. Preserve the draft reservation.
 export const FRAME_BYTES = 100;
 
@@ -33,7 +35,7 @@ function blobSize(length: string | undefined) {
   return size;
 }
 
-function parseEntry(record: string, modesOnly: boolean): TreeEntry {
+export function parseEntry(record: string, modesOnly: boolean): TreeEntry {
   const { path, mode, type, oid, length } = parseTreeRecord(record, modesOnly);
   if ((mode === '040000' && type === 'tree') || (mode === '160000' && type === 'commit') ||
       (mode === '120000' && type === 'blob')) return { path, mode };
@@ -43,20 +45,14 @@ function parseEntry(record: string, modesOnly: boolean): TreeEntry {
 }
 
 /** A prefix with one extra entry lets the caller distinguish sampling from a complete scan. */
-export async function listTree(repo: string, base: string, signal: AbortSignal, limit: number,
-  options: { includeTrees?: boolean; modePaths?: string[] } = {}) {
+export async function listTree(repo: string, base: string, signal: AbortSignal, limit: number) {
   if (!objectId.test(base)) throw new Error('Expected a pinned commit');
-  const target = base + '^{commit}';
-  const paths = options.modePaths;
-  paths?.forEach(checkPath);
-  const records = await offlineGit.records(repo, paths
-    ? ['--literal-pathspecs', 'ls-tree', '-tz', '--full-tree', target, '--', ...paths]
-    : ['ls-tree', options.includeTrees ? '-rltz' : '-rlz', '--full-tree', target], signal, limit + 1);
+  const records = await offlineGit.records(repo, ['ls-tree', '-rlz', '--full-tree', base + '^{commit}'], signal, limit + 1);
   const entries: TreeEntry[] = [];
   for (const record of records) {
     if (entries.length && entries.length % 1024 === 0) await setImmediate();
     signal.throwIfAborted();
-    entries.push(parseEntry(record, !!paths));
+    entries.push(parseEntry(record, false));
   }
   return entries;
 }
@@ -78,8 +74,9 @@ function batchIds(files: readonly BlobEntry[], first: number) {
   return ids;
 }
 
+/** Each visit is awaited before the next starts, so at most one batch is held at a time. */
 export async function readBlobs(repo: string, files: readonly BlobEntry[], signal: AbortSignal,
-  visit: (path: string, bytes: Buffer) => void) {
+  visit: (path: string, bytes: Buffer) => unknown) {
   let first = 0;
   while (first < files.length) {
     signal.throwIfAborted();
@@ -96,7 +93,7 @@ export async function readBlobs(repo: string, files: readonly BlobEntry[], signa
       if (bytes.toString('latin1', offset, start) !== header || bytes[start + file.size] !== 10) {
         throw new Error('Missing or truncated Git blob');
       }
-      visit(file.path, bytes.subarray(start, start + file.size));
+      await visit(file.path, bytes.subarray(start, start + file.size));
       offset = start + file.size + 1;
       if (offset >= nextYield) {
         await setImmediate();

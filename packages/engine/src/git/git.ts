@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ProcessGroup } from '../pipeline/run-command';
+import { CEILING_MS } from './deadline';
 
 /** Enough for a large diff; past it git's output is an error, never silently cut. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -343,7 +344,7 @@ export function gitRecords(cwd: string, args: readonly string[], signal: AbortSi
 async function* offlineStream(cwd: string, args: string[], signal: AbortSignal, input = '') {
   const { argv, env } = await gitCommand(cwd, args, true);
   signal.throwIfAborted();
-  const deadline = progressDeadline(30_000, 600_000);
+  const deadline = progressDeadline(30_000, CEILING_MS);
   const stop = AbortSignal.any([signal, deadline.signal]);
   const child = spawn('git', argv, { cwd, env, signal: stop, killSignal: 'SIGKILL' });
   let stderr = '';
@@ -408,17 +409,39 @@ async function* recordPages(stream: AsyncIterable<Buffer>) {
   if (rows.length) yield rows;
 }
 
-/** Only raw object and name reads. No filters, text conversion or checkout. */
+/** `ls-files` with the user's excludes file, without loading unrelated user settings into the listing. */
+async function withExcludes(cwd: string, args: readonly string[], signal: AbortSignal) {
+  const query = ['config', '--null', '--get', 'core.excludesFile'];
+  const result = await execBytes(cwd, query, signal, undefined, 64 * 1024, true);
+  if (result.code === 1) return args;
+  if (result.code !== 0) throw failure(query, result);
+  return ['-c', `core.excludesFile=${result.stdout.subarray(0, -1).toString('utf8')}`, ...args];
+}
+
+/** Only raw object and name reads. No filters, text conversion or checkout. Listings arrive in pages. */
 export const offlineGit = {
-  tree(cwd: string, pin: string, signal: AbortSignal) {
-    return recordPages(offlineStream(cwd, ['ls-tree', '-rlz', '--full-tree', pin + '^{commit}'], signal));
+  /** Every entry of a commit with its size, folders included; or, with `paths`, only those entries and their parents. */
+  tree(cwd: string, pin: string, signal: AbortSignal, paths?: readonly string[]) {
+    const target = pin + '^{commit}';
+    return recordPages(offlineStream(cwd, paths
+      ? ['--literal-pathspecs', 'ls-tree', '-tz', '--full-tree', target, '--', ...paths]
+      : ['ls-tree', '-rltz', '--full-tree', target], signal));
+  },
+  /** Raw status and path records between two trees. */
+  changes(cwd: string, from: string, to: string, signal: AbortSignal) {
+    return recordPages(offlineStream(cwd, ['diff-tree', '--raw', '--no-abbrev', '--no-renames',
+      '--no-textconv', '--ignore-submodules=none', '-r', '-z', from, to, '--'], signal));
+  },
+  /** Tracked and untracked files of a checkout, ignored ones left out. */
+  async *files(cwd: string, signal: AbortSignal) {
+    const args = await withExcludes(cwd, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], signal);
+    yield* recordPages(offlineStream(cwd, [...args], signal));
   },
   objects(cwd: string, input: string, signal: AbortSignal) {
     return offlineStream(cwd, ['cat-file', '--batch'], signal, input);
   },
-  changes(cwd: string, input: string, signal: AbortSignal) {
-    return recordPages(offlineStream(cwd, ['diff-tree', '--stdin', '--root', '--raw', '--no-renames',
-      '--no-textconv', '--ignore-submodules=none', '-r', '-z'], signal, input));
+  blob(cwd: string, oid: string, signal: AbortSignal): AsyncIterable<Buffer> {
+    return offlineStream(cwd, ['cat-file', 'blob', oid], signal);
   },
   async head(cwd: string, signal: AbortSignal) {
     const args = ['rev-parse', '--verify', '--quiet', 'HEAD'];
@@ -430,15 +453,6 @@ export const offlineGit = {
     const command = args[0] === '--literal-pathspecs' ? args[1] : args[0];
     if (command !== 'ls-tree' && command !== 'ls-files') throw new Error('Expected a Git listing');
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid Git listing limit');
-    // Resolve normal config precedence without loading unrelated user settings into the listing.
-    if (command === 'ls-files' && args.includes('--exclude-standard')) {
-      const query = ['config', '--null', '--get', 'core.excludesFile'];
-      const result = await execBytes(cwd, query, signal, undefined, 64 * 1024, true);
-      if (result.code === 0) {
-        const excludes = result.stdout.subarray(0, -1).toString('utf8');
-        args = ['-c', `core.excludesFile=${excludes}`, ...args];
-      } else if (result.code !== 1) throw failure(query, result);
-    }
     return (await readRecords(cwd, args, signal, limit, false, true)).records;
   },
   async batch(cwd: string, signal: AbortSignal, input: string, limit: number) {

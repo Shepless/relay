@@ -133,14 +133,14 @@ async function checked(conn: ReturnType<typeof testProject>, batch: NonNullable<
   return result.members;
 }
 
-test.each(['intermediate', 'final', 'oversized'])('batch-merge-guard splits on a breach in the %s member before commands and charges only a solo failure', async position => {
+test.each(['intermediate', 'final'])('batch-merge-guard splits on a breach in the %s member before commands and charges only a solo failure', async position => {
   const migration = 'migrations/001_init.sql';
   // A base-to-tip check would see only a new migration. The second member edits the first one's migration.
   const { conn, deps, builds, runner, run } = await queued(
     [{ [migration]: 'original' }], [], ...(position === 'intermediate' ? [[{ c: 'clean' }]] : []),
   );
   sh(builds[1]!.path, 'merge', '--ff-only', 'relay/s1');
-  commit(builds[1]!.path, position === 'oversized' ? { 'large.ts': 'x'.repeat(3 * 1024 * 1024) } : { [migration]: 'edited' });
+  commit(builds[1]!.path, { [migration]: 'edited' });
   conn.db.exec("INSERT INTO project_checks (position, command) VALUES (0, 'true')");
   const main = commit(repo.repo, { moved: 'ahead' });
   const retest = vi.fn(async () => ({ passed: true, summary: 'passed' }));
@@ -153,14 +153,7 @@ test.each(['intermediate', 'final', 'oversized'])('batch-merge-guard splits on a
   expect(await runner.run('s1')).toEqual({ status: 'done' });
   expect(sh(repo.repo, 'show', 'main:' + migration)).toBe('original');
   await runner.advance('s2');
-  if (position === 'oversized') {
-    expect(sliceRow(conn, 's2').hold).toMatchObject({
-      code: 'check_did_not_run', detail: { lastError: expect.stringMatching(/^Guardrail inspection incomplete.*exceeds the check limit/) },
-    });
-    expect(runtimeRow(conn, 's2').rebase_repairs).toBe(0);
-  } else {
-    expect(runtimeRow(conn, 's2').rebase_repairs).toBe(1);
-  }
+  expect(runtimeRow(conn, 's2').rebase_repairs).toBe(1);
   expect(retest).toHaveBeenCalledTimes(1);
 });
 

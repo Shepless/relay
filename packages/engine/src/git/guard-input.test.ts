@@ -21,7 +21,8 @@ test('reads pinned raw statuses, sizes and byte-framed blobs, preserving both si
   vi.mocked(spawn).mockClear();
   const input = await guardInput(repo, from, to);
   if (!input.complete) throw new Error(input.reason);
-  expect(spawn).toHaveBeenCalledTimes(3);
+  // The diff, sizes, contents, and one look at what the new link passes through.
+  expect(spawn).toHaveBeenCalledTimes(4);
   expect(input.changes.map(c => [c.path, c.status, c.before?.bytes, c.after?.bytes])).toEqual([
     [name, 'A', undefined, Buffer.from('moved')],
     ['binary', 'A', undefined, binary],
@@ -59,33 +60,38 @@ test('refuses escaping links without passing a partial result', async ({ onTestF
   ] });
 });
 
-test('skips oversized binary and non-code files but refuses oversized source and links', async ({ onTestFinished }) => {
+test('hands oversized files over unread, marking source code to be read in pieces', async ({ onTestFinished }) => {
   const { repo, cleanup } = tempRepo();
   onTestFinished(cleanup);
   const from = sh(repo, 'rev-parse', 'HEAD');
   const text = 'x'.repeat(2 * 1024 * 1024 + 1);
   writeFileSync(join(repo, 'asset.bin'), Buffer.alloc(9 * 1024 * 1024));
-  const names = ['mesh.obj', 'model.gltf', 'notebook.ipynb', 'package-lock.json', 'report.html', 'site.css'];
-  const assets = commit(repo, Object.fromEntries(names.map(name => [name, text])));
-  expect(await guardInput(repo, from, assets)).toMatchObject({ complete: true, changes: [
-    { path: 'asset.bin', after: { bytes: null, skipped: true } },
-    ...names.map(path => ({ path, after: { bytes: null, skipped: true } })),
-  ] });
-
-  for (const name of ['app.ts', 'tool.PY']) {
-    const source = commit(repo, { [name]: text });
-    expect(await guardInput(repo, assets, source))
-      .toMatchObject({ complete: false, reason: expect.stringContaining(`"${name}" exceeds the check limit`) });
-    // Removing an oversized source file needs no look at its contents.
-    unlinkSync(join(repo, name));
-    expect(await guardInput(repo, source, commit(repo, {}))).toMatchObject({ complete: true });
-  }
+  const to = commit(repo, { 'package-lock.json': text, 'tool.PY': text });
+  const input = await guardInput(repo, from, to);
+  if (!input.complete) throw new Error(input.reason);
+  expect(input.changes.map(c => [c.path, c.after?.bytes, c.after?.large?.source])).toEqual([
+    ['asset.bin', null, false], ['package-lock.json', null, false], ['tool.PY', null, true],
+  ]);
+  expect(await input.changes[0]!.after!.large!.read()).toBeNull();
+  let bytes = 0;
+  for await (const chunk of (await input.changes[2]!.after!.large!.read())!) bytes += chunk.length;
+  expect(bytes).toBe(text.length);
 
   symlinkSync('../outside', join(repo, 'escape'));
-  writeFileSync(join(repo, 'asset.bin'), Buffer.alloc(3 * 1024 * 1024));
-  expect(await guardInput(repo, assets, commit(repo, {})))
+  expect(await guardInput(repo, to, commit(repo, {})))
     .toMatchObject({ complete: false, reason: expect.stringContaining('Unsafe') });
 });
+
+test('streams more than 2,000 changed paths, including a rename of all of them', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  onTestFinished(cleanup);
+  const from = commit(repo, Object.fromEntries(Array.from({ length: 2_100 }, (_, i) => [`old/${i}`, String(i)])));
+  renameSync(join(repo, 'old'), join(repo, 'new'));
+  const input = await guardInput(repo, from, commit(repo, {}));
+  if (!input.complete) throw new Error(input.reason);
+  expect(input.changes).toHaveLength(4_200);
+  expect(input.changes.filter(c => c.status === 'A')).toHaveLength(2_100);
+}, 30_000);
 
 test('reaps a running Git child before reporting interruption or an incomplete deadline', async ({ onTestFinished }) => {
   const { repo, cleanup } = tempRepo();

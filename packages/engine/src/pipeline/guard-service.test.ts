@@ -59,3 +59,18 @@ test('guard-service-entry refuses incomplete evidence and deadlines but propagat
   setup.abort(new Error('Stopped'));
   await expect(pending).rejects.toBe(setup.signal.reason);
 });
+
+test('more than 1,024 violations are a normal failure listing the first 1,024 and counting the rest', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  const conn = testProject();
+  onTestFinished(cleanup);
+  onTestFinished(() => conn.db.close());
+  const from = commit(repo, { 'db/store': '' });
+  const owner = { id: 'db', job: 'Storage', paths: ['db/'], protectedPatterns: ['connect('], pureRoots: [] };
+  new OwnersStore(conn).saveApproved(0, from, [owner], new Map([['db', new Map([['connect(', 0]])]]));
+  const to = commit(repo, { client: 'connect(a);\n'.repeat(1_030) });
+  const result = await checkGuardrails(conn, repo, { from, to, materialized: true, signal: new AbortController().signal });
+  expect(result).toMatchObject({ passed: false, failureKind: 'tests_failed', omitted: 6,
+    summary: expect.stringContaining('(+1029 more)') });
+  expect('findings' in result && result.findings).toHaveLength(1024);
+});

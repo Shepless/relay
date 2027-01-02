@@ -1,4 +1,4 @@
-import { DIFF_LIMITS, subsystemOwners, type SubsystemOwner } from '@relay-v3/contract';
+import { subsystemOwners, type SubsystemOwner } from '@relay-v3/contract';
 import type { OwnersStore } from '@relay-v3/storage';
 import { branchTip, type GitProject } from '../git/git';
 import { draftOwners } from './draft';
@@ -21,10 +21,12 @@ export async function inspectOwnerPaths(repo: string, base: string, rows: readon
 export class OwnerService {
   constructor(private readonly project: Pick<GitProject, 'repoDir' | 'mainBranch'>, private readonly store: OwnersStore) {}
 
-  private async checkTarget(base: string, signal: AbortSignal) {
+  private async checkTarget(base: string, signal?: AbortSignal) {
     const branch = this.project.mainBranch;
-    const target = await branchTip(this.project.repoDir, branch, signal);
-    signal.throwIfAborted();
+    const limit = AbortSignal.timeout(60_000);
+    const stop = signal ? AbortSignal.any([signal, limit]) : limit;
+    const target = await branchTip(this.project.repoDir, branch, stop);
+    stop.throwIfAborted();
     if (branch !== this.project.mainBranch || target !== base) throw new Error('Module target changed. Reload before saving.');
   }
 
@@ -34,13 +36,11 @@ export class OwnerService {
     if (current.rev !== expectedRev || (current.configured && current.base !== base)) {
       throw new Error('Modules or target changed. Reload before saving.');
     }
-    const deadline = AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs);
-    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const repo = this.project.repoDir;
-    await this.checkTarget(base, stop);
+    await this.checkTarget(base, signal);
     if (!current.configured) {
       if (!rows.length) throw new Error('Approve at least one initial module');
-      const draft = await draftOwners(repo, base, stop);
+      const draft = await draftOwners(repo, base, signal);
       if (draft.hasCode === null) throw new Error(draft.error);
       if (!draft.hasCode) throw new Error('Approval requires committed code');
     }
@@ -52,12 +52,12 @@ export class OwnerService {
       rules.set(site.pattern, rules.get(site.pattern)! + 1);
       const old = previous.get(row.id);
       if (!old?.protectedPatterns.includes(site.pattern) || ownsPath(old, site.path)) impact.add({ id: row.id, ...site });
-    }, stop);
+    }, signal);
     const missing = missingPaths(rows, modes);
     const preview = { expectedRev, base, rows: rows.map(row => ({
       ...row, counts: [...counts.get(row.id)!].map(([pattern, current]) => ({ pattern, current })),
     })), missing, impacted: impact.finish(expectedRev, 'impact:' + snapshot) };
-    await this.checkTarget(base, stop);
+    await this.checkTarget(base, signal);
     return { preview, counts, rows };
   }
 
