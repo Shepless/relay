@@ -71,6 +71,26 @@ test('local package imports resolve without node_modules and everything else sta
   expect(graph).toMatchObject({ unresolved: { external: 3 } });
 });
 
+test('a local package that tsconfig paths point at a declaration file still links to its source', () => {
+  const root = makeRepo({
+    'package.json': manifest('demo', { private: true, workspaces: ['packages/*'] }),
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler', paths: { '@demo/core': ['./types/core.d.ts'] } },
+      include: ['packages'],
+    }),
+    'types/core.d.ts': 'export declare const core: number;\n',
+    'packages/core/package.json': manifest('@demo/core', { exports: './src/index.ts' }),
+    'packages/core/src/index.ts': 'export const core = 1;\n',
+    'packages/web/package.json': manifest('@demo/web'),
+    'packages/web/src/app.ts': "import { core } from '@demo/core';\nexport const app = core;\n",
+  });
+  // Archify counts this import as unknown, not external, and rejects facts whose counts do not add up.
+  const { callIndex, graph } = analyzeLanguage(root, 'ts');
+
+  expect(callIndex.imports.map((row) => row.to)).toEqual(['packages/core/src/index.ts']);
+  expect(graph).toMatchObject({ unresolved: { external: 0, unknown: 0, outside: 0, opaque: 0 } });
+});
+
 test('a scan of a pinned commit draws arrows between packages with their counts', () => {
   const root = makeRepo(WORKSPACE);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();

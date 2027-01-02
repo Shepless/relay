@@ -14,6 +14,12 @@ interface ImportRow {
   readonly resolved: boolean;
 }
 
+interface UnresolvedCounts {
+  readonly external: number;
+  readonly unknown: number;
+  readonly outside: number;
+}
+
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.cjs', '.jsx', '.mts', '.cts'];
 /** What a compiler may have turned into the named output. */
 const SOURCES_OF: Readonly<Record<string, readonly string[]>> = {
@@ -123,6 +129,21 @@ function resolveInPackage({ dir, manifest }: LocalPackage, subpath: string, file
   ]);
 }
 
+/**
+ * The counts less the imports that were linked. Rows do not say which count they are in, and the total must
+ * match the rows still unresolved, so what `external` cannot cover comes off the other counts.
+ */
+function withoutLinked(counts: UnresolvedCounts, linked: number): UnresolvedCounts {
+  const fromExternal = Math.min(counts.external, linked);
+  const fromUnknown = Math.min(counts.unknown, linked - fromExternal);
+  return {
+    ...counts,
+    external: counts.external - fromExternal,
+    unknown: counts.unknown - fromUnknown,
+    outside: counts.outside - (linked - fromExternal - fromUnknown),
+  };
+}
+
 /** The facts with every import of a local package pointed at its source file. Other imports stay as they were. */
 export function resolveWorkspaceImports(
   facts: Record<string, unknown>,
@@ -134,7 +155,7 @@ export function resolveWorkspaceImports(
   let linked = 0;
   const imports = (facts.imports as readonly ImportRow[]).map((row) => {
     const { specifier } = row;
-    if (row.resolved || /^(?:\.|\/|node:)/.test(specifier)) return row;
+    if (row.resolved || specifier === '<computed>' || /^(?:\.|\/|node:)/.test(specifier)) return row;
     const parts = specifier.split('/');
     const nameParts = specifier.startsWith('@') ? 2 : 1;
     const local = packages.get(parts.slice(0, nameParts).join('/'));
@@ -145,6 +166,5 @@ export function resolveWorkspaceImports(
     linked += 1;
     return { ...row, resolved: true, to };
   });
-  const unresolved = facts.unresolved as { readonly external: number };
-  return { ...facts, imports, unresolved: { ...unresolved, external: Math.max(0, unresolved.external - linked) } };
+  return { ...facts, imports, unresolved: withoutLinked(facts.unresolved as UnresolvedCounts, linked) };
 }
