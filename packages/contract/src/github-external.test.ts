@@ -1,5 +1,12 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import issueSearchJson from './fixtures/github/issue-search.json';
+import prDetailJson from './fixtures/github/pr-detail.json';
+import prDetailForkJson from './fixtures/github/pr-detail-fork.json';
+import prDetailLongThreadJson from './fixtures/github/pr-detail-long-thread.json';
+import prStatusBatchJson from './fixtures/github/pr-status-batch.json';
+import rateLimitedJson from './fixtures/github/rate-limited.json';
+import repoPullsJson from './fixtures/github/repo-pulls.json';
+import viewerPullsJson from './fixtures/github/viewer-pulls.json';
 import {
   ciFingerprint, completeIssueResponse, completePullRequest, conflictFingerprint, type GithubPageFetch, GITHUB_ISSUES_QUERY, GITHUB_PR_DETAIL_QUERY, GITHUB_REPO_PULLS_QUERY, GITHUB_VIEWER_PULLS_QUERY, githubAuthor,
   type GithubResult, issueSearchString, parseIssueDetailResponse, parseIssuesResponse, parsePrDetailResponse, parsePrStatusResponse, parseRepoPullsResponse, parseViewerPullsResponse,
@@ -35,11 +42,10 @@ interface Pr {
 type Repo = Record<'pr15247' | 'pr15422' | 'pr15453', Pr>;
 interface Issues { data: { search: { pageInfo: { hasNextPage: boolean }; nodes: (Authored & { __typename: string })[] } } }
 
-const fixture = <T>(name: string): T => JSON.parse(readFileSync(new URL(`./fixtures/github/${name}.json`, import.meta.url), 'utf8')) as T;
-const BATCH = fixture<{ data: { repository: Repo }; errors: { path: string[] }[] }>('pr-status-batch');
-const DETAIL = fixture<{ data: { repository: { pullRequest: Pr } } }>('pr-detail');
-const ISSUES = fixture<Issues>('issue-search');
-const RATE_LIMITED = fixture<unknown>('rate-limited');
+const BATCH = prStatusBatchJson as unknown as { data: { repository: Repo }; errors: { path: string[] }[] };
+const DETAIL = prDetailJson as unknown as { data: { repository: { pullRequest: Pr } } };
+const ISSUES = issueSearchJson as unknown as Issues;
+const RATE_LIMITED = rateLimitedJson as unknown;
 const OWNER = 'BagToad';
 
 function value<T>(res: GithubResult<T>): T {
@@ -232,10 +238,10 @@ describe('pull-request detail', () => {
 });
 
 describe('open pull requests and fix safety', () => {
-  const REPO_PULLS = fixture<{ data: { repository: { pullRequests: { nodes: { number: number }[] } } } }>('repo-pulls');
-  const VIEWER_PULLS = fixture<{ data: { viewer: { pullRequests: { nodes: { isCrossRepository: boolean }[] } } } }>('viewer-pulls');
-  const FORK = fixture<unknown>('pr-detail-fork');
-  const LONG_THREAD = fixture<unknown>('pr-detail-long-thread');
+  const REPO_PULLS = repoPullsJson as unknown as { data: { repository: { pullRequests: { nodes: { number: number }[] } } } };
+  const VIEWER_PULLS = viewerPullsJson as unknown as { data: { viewer: { pullRequests: { nodes: { isCrossRepository: boolean }[] } } } };
+  const FORK = prDetailForkJson as unknown;
+  const LONG_THREAD = prDetailLongThreadJson as unknown;
   const MAIN = 'trunk';
   const safe = { fork: false, canPush: true, branch: 'feat/x', baseBranch: MAIN };
 
@@ -388,7 +394,7 @@ describe('further pages', () => {
       reviewThreads: List<{ id: string; isResolved: boolean; comments: List<Item> }>;
     }
     const pr = structuredClone(DETAIL.data.repository.pullRequest) as unknown as Paged;
-    const long = fixture<typeof DETAIL>('pr-detail-long-thread').data.repository.pullRequest;
+    const long = (prDetailLongThreadJson as unknown as typeof DETAIL).data.repository.pullRequest;
     pr.reviewThreads.nodes.push({ ...structuredClone(long.reviewThreads.nodes.find((t) => !t.isResolved)!), id: 'T' });
     pr.reviewThreads.totalCount = pr.reviewThreads.nodes.length;
     const whole = value(parsePrDetailResponse({ data: { repository: { pullRequest: structuredClone(pr) } } }));
