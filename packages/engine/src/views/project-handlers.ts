@@ -1,6 +1,6 @@
 // The project's roadmap, pipeline and efficiency procedures and its `slice` and `releases` views, answered from `project.db`
 // through indexed, bounded reads.
-import { formatCheckLabel, ownerLabel, plainLabel, type DispatchId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
+import { annotateParallelDispatches, formatCheckLabel, ownerLabel, plainLabel, type DispatchId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { extractHighlights, stripAnsi } from '../pipeline/log-excerpt';
 import { MOST_LOOK_CLOSELY, type LookClosely } from '../pipeline/dual-review';
@@ -175,8 +175,8 @@ const statusSql = (alias = ''): string => {
 };
 /** A step's worker session (the dispatch's latest, through `sessions_dispatch`), its agent (else the runner the route stamped) and the
  * attempt's times. */
-const STEP_SESSION = 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) AS agent, d.created_at AS startedAt, d.ended_at AS endedAt, '
-  + 'd.worker_id AS workerId, d.runner_kind AS runner, d.model_id AS model, d.summary AS summary, d.attempt AS attempt, d.effort AS effort, '
+const stepSession = (summary: string): string => 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) AS agent, d.created_at AS startedAt, d.ended_at AS endedAt, '
+  + `d.worker_id AS workerId, d.runner_kind AS runner, d.model_id AS model, ${summary} AS summary, ` + 'd.attempt AS attempt, d.effort AS effort, '
   + 'd.input_tokens AS inputTokens, d.output_tokens AS outputTokens, d.cache_read_tokens AS cacheReadTokens, d.cache_write_tokens AS cacheWriteTokens, '
   + 'd.thought_tokens AS thoughtTokens, d.cost_usd AS costUsd, d.telemetry_quality = \'partial\' AS partialTelemetry, '
   // Only the compact parts of `$.handoff`: its inline text and blob are read by `pipeline.dispatchHandoff`, never by a list.
@@ -185,15 +185,17 @@ const STEP_SESSION = 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) A
 /** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
 const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status,
     ${trackVerdict('d.run_id', 'd.step_name', "json_extract(d.config_json, '$.round')", 'd.verdict')} AS verdict,
-    CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${STEP_SESSION}
+    CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${stepSession('d.summary')}
   FROM step_dispatches AS d
   LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
   WHERE (d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name))
     OR d.id = (${carriedReplan('?1', '?2')})
   ORDER BY (SELECT created_at FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name ORDER BY attempt LIMIT 1), d.step_name`;
 /** Every dispatch of every listed run (both dual-review lanes and earlier attempts too, so each transcript can be opened), in one
- * batch (`run_id` seeks the dispatch key). */
-const RUNS_STEPS = `SELECT d.run_id AS runId, d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status, ${STEP_SESSION}
+ * batch (`run_id` seeks the dispatch key). Each lane tells its own ruling: a dual review's primary keeps its reviewer's summary in `$.own`. */
+const RUNS_STEPS = `SELECT d.run_id AS runId, d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status, d.verdict AS verdict,
+    json_extract(d.config_json, '$.round') AS roundKey, json_extract(d.config_json, '$.lane') AS laneIndex,
+    ${stepSession("coalesce(json_extract(d.config_json, '$.own.summary'), d.summary)")}
   FROM step_dispatches AS d
   LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
   WHERE d.run_id IN (SELECT value FROM json_each(?1))
@@ -526,9 +528,15 @@ function dispatchHandoff(conn: Pick<SqlConnection, 'prepare'>, blobs: Blobs, dis
 /** Each run with its steps, all read by one batched statement however many runs there are. */
 function withSteps(conn: Pick<SqlConnection, 'prepare'>, runs: Run[]): Run[] {
   if (runs.length === 0) return runs;
-  const rows = conn.prepare(RUNS_STEPS).all(JSON.stringify(runs.map((run) => run.runId))) as unknown as (Omit<StepRow, 'durationMs'> & { runId: string })[];
+  type RunStepRow = Omit<StepRow, 'durationMs'> & { runId: string; verdict: ReviewVerdict | null; roundKey: string | null; laneIndex: number | null };
+  const rows = conn.prepare(RUNS_STEPS).all(JSON.stringify(runs.map((run) => run.runId))) as unknown as RunStepRow[];
+  const placed = annotateParallelDispatches(rows.map(({ runId, name, dispatchId, roundKey, laneIndex }) => ({ runId, stepName: name, dispatchId, roundKey, laneIndex })));
   const byRun = new Map<string, Run['steps']>();
-  for (const { runId, ...step } of rows) byRun.set(runId, [...(byRun.get(runId) ?? []), stepOf(step)]);
+  rows.forEach(({ runId, roundKey: _roundKey, laneIndex: _laneIndex, status, verdict, ...step }, at) => {
+    const { round, lane, laneCount } = placed[at]!;
+    const shown = { ...step, status: ruledTrackStatus(status, verdict), verdict, round, ...(lane === undefined ? {} : { lane, laneCount }) };
+    byRun.set(runId, [...(byRun.get(runId) ?? []), stepOf(shown)]);
+  });
   return runs.map((run) => ({ ...run, steps: byRun.get(run.runId) ?? [] }));
 }
 

@@ -504,10 +504,18 @@ export class WorkflowRunner {
     this.hold(rt, rt, { code: 'owner_requested', reason: WORKER_LOST_HOLD }, this.now(), { dispatchId });
   }
 
-  /** Opens a dispatch of `step` and records the move, inside the caller's transaction. */
-  private openStep(rt: SliceRuntime, step: WorkflowStep, at: number, lane?: LaneTag): Opened {
+  /**
+   * Opens a dispatch of `step` and records the move, inside the caller's transaction. A parallel lane's event tells its round
+   * as the attempt (side-by-side lanes are no retries) and, where `width` lanes run, its 1-based lane.
+   */
+  private openStep(rt: SliceRuntime, step: WorkflowStep, at: number, lane?: LaneTag, width = 1): Opened {
     const opened = this.store.openDispatch(rt.runId, step, at, lane);
-    this.write({ sliceId: rt.sliceId, event: 'dispatch', runId: rt.runId, dispatchId: opened.id, at, data: { step: step.step_name, attempt: opened.attempt } });
+    const data = {
+      step: step.step_name,
+      attempt: lane ? this.store.roundCount(rt.runId, step.step_name) : opened.attempt,
+      ...(lane && width > 1 ? { lane: lane.lane + 1 } : {}),
+    };
+    this.write({ sliceId: rt.sliceId, event: 'dispatch', runId: rt.runId, dispatchId: opened.id, at, data });
     return opened;
   }
 
@@ -531,7 +539,7 @@ export class WorkflowRunner {
     const at = this.now();
     const round = randomUUID();
     const opened = this.conn.transaction(() => {
-      const lanes = Array.from({ length: laneCount }, (_, lane) => this.openStep(rt, step, at, { round, lane, firstTry: true }));
+      const lanes = Array.from({ length: laneCount }, (_, lane) => this.openStep(rt, step, at, { round, lane, firstTry: true }, laneCount));
       this.clearRetry(rt, at);
       return lanes;
     });
@@ -585,7 +593,7 @@ export class WorkflowRunner {
       const ended = open;
       open = this.conn.transaction(() => {
         this.store.finishDispatch(ended.id, toEnd(result), this.now());
-        return this.openStep(rt, step, this.now(), { round: shared.round, lane, firstTry: false });
+        return this.openStep(rt, step, this.now(), { round: shared.round, lane, firstTry: false }, shared.current.length);
       });
     }
   }

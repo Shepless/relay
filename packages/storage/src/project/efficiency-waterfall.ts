@@ -1,6 +1,6 @@
-import type { CostSource, LifecycleState, SessionId, SliceHold } from '@relay-v3/contract';
+import { annotateParallelDispatches, type CostSource, type LifecycleState, type ParallelDispatchMeta, type SessionId, type SliceHold } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
-import { clampLimit, costSourceOf, deliveryMs, ESTIMATED_USD, firstTry, holdColumns, holdOf, REPORTED_USD } from './efficiency-releases';
+import { clampLimit, costSourceOf, deliveryMs, ESTIMATED_USD, holdColumns, holdOf, REPORTED_USD } from './efficiency-releases';
 import { asBuiltMergeCheck } from './efficiency';
 
 const MAX_STEPS = 100;
@@ -60,9 +60,10 @@ const SELECT_RUNS = `SELECT id AS runId, state, created_at AS createdAt, ended_a
  * else follows its step: a merge step re-runs the checks after the rebase, any other step runs them first.
  */
 const SELECT_STEPS = `WITH st AS (
-    SELECT d.id AS dispatchId, d.step_name AS stepName, d.step_type AS stepType, ${asBuiltMergeCheck('d')} AS asBuiltMerge, d.role, CASE WHEN ${firstTry('d')} THEN 1 ELSE d.attempt END AS attempt, d.runner_kind AS runner,
+    SELECT d.id AS dispatchId, d.step_name AS stepName, d.step_type AS stepType, ${asBuiltMergeCheck('d')} AS asBuiltMerge, d.role, d.attempt, d.run_id AS runId, json_extract(d.config_json, '$.round') AS roundKey,
+      json_extract(d.config_json, '$.lane') AS laneIndex, d.runner_kind AS runner,
       d.model_id AS model, d.effort, d.state, d.outcome, d.verdict, d.failure_kind AS failureKind,
-      substr(d.summary, 1, ${MAX_SUMMARY_CHARS + 1}) AS summary, d.cost_usd AS costUsd, d.cost_source AS costSource,
+      substr(coalesce(json_extract(d.config_json, '$.own.summary'), d.summary), 1, ${MAX_SUMMARY_CHARS + 1}) AS summary, d.cost_usd AS costUsd, d.cost_source AS costSource,
       d.input_tokens AS inputTokens, d.output_tokens AS outputTokens, d.cache_read_tokens AS cacheReadTokens,
       d.cache_write_tokens AS cacheWriteTokens, d.thought_tokens AS thoughtTokens, d.active_ms AS activeMs, d.wait_ms AS waitMs,
       d.created_at AS createdAt, d.ended_at AS endedAt,
@@ -136,6 +137,10 @@ interface WaterfallStep {
   readonly stepType: string;
   readonly role: string | null;
   readonly attempt: number;
+  /** The 1-based parallel round, and where it ran side by side the 1-based lane and lane count (`annotateParallelDispatches`). */
+  readonly round: number;
+  readonly lane?: number;
+  readonly laneCount?: number;
   readonly runner: string | null;
   readonly model: string | null;
   readonly effort: string | null;
@@ -229,7 +234,10 @@ interface RunTotals {
 }
 
 /** A joined row: one step, the run's totals and, when the step has check runs, one of them (its columns are NULL otherwise). */
-interface StepRow extends RunTotals, Omit<WaterfallStep, 'checkRuns' | 'costSource'> {
+interface StepRow extends RunTotals, Omit<WaterfallStep, 'checkRuns' | 'costSource' | keyof ParallelDispatchMeta> {
+  readonly runId: string;
+  readonly roundKey: string | null;
+  readonly laneIndex: number | null;
   readonly costSource: 'reported' | 'estimated' | 'mixed' | null;
   readonly checkCount: number;
   readonly checkRunId: number | null;
@@ -261,9 +269,10 @@ function checkRunOf(row: StepRow): WaterfallCheckRun | null {
   };
 }
 
-function stepOf(row: StepRow): WaterfallStep {
+function stepOf(row: StepRow & ParallelDispatchMeta): WaterfallStep {
   return {
     dispatchId: row.dispatchId, sessionId: row.sessionId, stepName: row.stepName, stepType: row.stepType, role: row.role, attempt: row.attempt,
+    round: row.round, ...(row.lane === undefined ? {} : { lane: row.lane, laneCount: row.laneCount }),
     runner: row.runner, model: row.model, effort: row.effort, state: row.state, outcome: row.outcome, verdict: row.verdict,
     failureKind: row.failureKind, summary: row.summary === null ? null : row.summary.slice(0, MAX_SUMMARY_CHARS),
     costUsd: row.costSource === null ? null : row.costUsd, costSource: row.costSource ?? 'unknown',
@@ -275,18 +284,14 @@ function stepOf(row: StepRow): WaterfallStep {
 
 /** The steps of the joined rows, each once with its check runs, and whether a step's summary or check runs were clipped. */
 function stepsOf(rows: readonly StepRow[]): { steps: WaterfallStep[]; clipped: boolean } {
-  const steps = new Map<string, WaterfallStep>();
-  let clipped = false;
+  // One row per dispatch to place in its round; the rows are the run's first steps, so rounds number from 1.
+  const firsts = [...new Map(rows.map((row) => [row.dispatchId, row])).values()];
+  const steps = new Map(annotateParallelDispatches(firsts).map((row) => [row.dispatchId, stepOf(row)]));
   for (const row of rows) {
-    let step = steps.get(row.dispatchId);
-    if (!step) {
-      clipped ||= (row.summary?.length ?? 0) > MAX_SUMMARY_CHARS || row.checkCount > MAX_CHECKS_PER_STEP;
-      step = stepOf(row);
-      steps.set(row.dispatchId, step);
-    }
     const check = checkRunOf(row);
-    if (check) step.checkRuns.push(check);
+    if (check) steps.get(row.dispatchId)?.checkRuns.push(check);
   }
+  const clipped = firsts.some((row) => (row.summary?.length ?? 0) > MAX_SUMMARY_CHARS || row.checkCount > MAX_CHECKS_PER_STEP);
   return { steps: [...steps.values()], clipped };
 }
 

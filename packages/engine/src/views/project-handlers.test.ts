@@ -154,10 +154,10 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   const run = {
     runId: RUN, sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 1, endedAt: null,
     steps: [
-      { name: 'build', type: 'agent', status: 'succeeded', dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1, ...BUILD_USE },
+      { name: 'build', type: 'agent', status: 'succeeded', dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1, round: 1, verdict: null, ...BUILD_USE },
       // Both dual-review lanes, each with its own transcript.
-      { name: 'review', type: 'review', status: 'succeeded', dispatchId: 'd0', sessionId: 'sess-review-1', agent: 'reviewer', startedAt: 22, endedAt: 24, runner: null, model: null, summary: null, attempt: 1, ...UNUSED },
-      { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2, ...UNUSED },
+      { name: 'review', type: 'review', status: 'succeeded', dispatchId: 'd0', sessionId: 'sess-review-1', agent: 'reviewer', startedAt: 22, endedAt: 24, runner: null, model: null, summary: null, attempt: 1, round: 1, verdict: null, ...UNUSED },
+      { name: 'review', type: 'review', status: 'running', dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2, round: 2, verdict: 'approve', ...UNUSED },
     ],
   };
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE })).toEqual({ runs: [run], more: false });
@@ -677,6 +677,20 @@ test('pipeline.tests run keeps no baseline when main moved under it, and the dra
   await engine.session.drain();
   await expect(running).rejects.toThrow('The check was stopped before it finished');
   expect(engine.sent.at(-1)).toEqual({ type: 'lifecycle.drained' });
+});
+
+test('pipeline.runs tells each parallel lane its own ruling, summary and status, numbered by round and lane', async () => {
+  const engine = engineOf();
+  engine.conn.db.exec(`${SEED}
+    DELETE FROM step_dispatches WHERE step_name = 'review';
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, state, outcome, verdict, summary, config_json, created_at, updated_at, ended_at) VALUES
+      ('l1', '${RUN}', 'review', 'review', 1, 'feature', 'delivery', 'ended', 'succeeded', 'changes_needed', 'Fix it.\n\nApproved.', '{"round":"x","lane":0,"own":{"summary":"Fix it."}}', 30, 31, 31),
+      ('l2', '${RUN}', 'review', 'review', 2, 'feature', 'delivery', 'ended', 'succeeded', 'approve', 'Approved.', '{"round":"x","lane":1}', 30, 31, 31);`);
+  const { runs } = await rpc(engine, 'pipeline.runs', { scope: 'one', runId: RUN as never });
+  expect(runs[0]?.steps?.filter((step) => step.name === 'review').map(({ status, verdict, summary, round, lane, laneCount }) => [status, verdict, summary, round, lane, laneCount])).toEqual([
+    ['failed', 'changes_needed', 'Fix it.', 1, 1, 2],
+    ['succeeded', 'approve', 'Approved.', 1, 2, 2],
+  ]);
 });
 
 test('the slice and releases views read within a fixed number of indexed statements', async () => {

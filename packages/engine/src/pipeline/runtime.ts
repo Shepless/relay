@@ -177,6 +177,9 @@ const REOPEN_RUN = "UPDATE runs SET state = 'active', updated_at = ?1, ended_at 
 
 const NEXT_ATTEMPT = 'SELECT coalesce(max(attempt), 0) + 1 AS n FROM step_dispatches WHERE run_id = ? AND step_name = ?';
 
+/** The step's rounds so far in the run, numbered as `annotateParallelDispatches` does: an untagged dispatch is a round of its own. */
+const ROUND_COUNT = `SELECT count(DISTINCT coalesce(json_extract(config_json, '$.round'), id)) AS n FROM step_dispatches WHERE run_id = ? AND step_name = ?`;
+
 const INSERT_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, config_json,
     workflow_id, workflow_slug, workflow_kind, slice_kind, created_at, updated_at)
   SELECT ?, id, ?, ?, ?, ?, 'running', ?, workflow_id, workflow_slug, workflow_kind, slice_kind, ?, ? FROM runs WHERE id = ?`;
@@ -474,6 +477,11 @@ export class RuntimeStore {
     );
     this.conn.changed('step_dispatches', id);
     return { id, attempt };
+  }
+
+  /** How many rounds of the step the run has opened, so the newest one's number. */
+  roundCount(runId: string, stepName: string): number {
+    return (this.conn.prepare(ROUND_COUNT).get(runId, stepName) as { n: number }).n;
   }
 
   /** Records how a dispatch ended and rolls its time, token and cost totals onto the parent slice. False when already ended. */

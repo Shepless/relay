@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { mergeLookClosely, MOST_LOOK_CLOSELY, reviewRound } from './dual-review';
+import { mergeLookClosely, mergeRulings, MOST_LOOK_CLOSELY, reviewRound } from './dual-review';
 import { addSlice, runtimeRow, scriptedAdapters, sliceRow, testProject, testRunner, workflow } from './fixture';
 import { loadReviewHistory } from './review-scope';
 
@@ -10,6 +10,14 @@ test('dual-review callouts are taken in turn from each reviewer, attributed, a s
   expect(merged).toHaveLength(MOST_LOOK_CLOSELY);
   expect(merged.map(({ file, by }) => `${by}:${file}`)).toEqual(['opus:a1.ts', 'opus:a2.ts', 'gpt:b1.ts', 'opus:a3.ts', 'gpt:b2.ts']);
   expect(mergeLookClosely([{ by: 'x', items: [] }])).toEqual([]);
+});
+
+test('a merged summary leads with the most blocking reviewer, equals in owner order', () => {
+  const of = (verdict: 'approve' | 'approve_with_fixes' | 'changes_needed' | 'needs_decision', summary: string) => ({ verdict, summary, findings: [] });
+  expect(mergeRulings([of('approve', 'Approved.'), of('changes_needed', 'Fix the leak.')]))
+    .toMatchObject({ primary: 1, verdict: 'changes_needed', summary: 'Fix the leak.\n\nApproved.' });
+  expect(mergeRulings([of('approve', 'A'), of('changes_needed', 'B'), of('needs_decision', 'C')]).summary).toBe('C\n\nB\n\nA');
+  expect(mergeRulings([of('approve', 'A'), of('approve_with_fixes', 'B'), of('approve', 'C')]).summary).toBe('B\n\nA\n\nC');
 });
 
 test('a review round keeps prior approvals still configured and runs only the rest; with every slot approved all review afresh', () => {
@@ -47,6 +55,10 @@ test('runner-third-repeat-stop: a peer blocker counts once per merged review acr
   expect(loadReviewHistory(conn, String(first.run_id), models[0]!).previous?.defectKeys).toEqual(['class:other-1']);
   expect(await runner().run('s1')).toEqual({ status: 'held' });
   expect(calls).toEqual(['build', 'repair', 'repair']);
+  // Side-by-side lanes share their round's number; only a genuine re-review reads as a second attempt.
+  const events = conn.prepare(`SELECT json_extract(data_json, '$.attempt') AS attempt, json_extract(data_json, '$.lane') AS lane FROM pipeline_events
+    WHERE kind = 'dispatch' AND json_extract(data_json, '$.step') = 'review' ORDER BY id`).all();
+  expect(events).toEqual([1, 2, 3].flatMap((attempt) => [1, 2, 3].map((lane) => ({ attempt, lane }))));
   expect(sliceRow(conn, 's1')).toMatchObject({
     state: 'active', step: 'review',
     hold: { code: 'escalation_exhausted', detail: { repeatedClass: { lane: 'review', key: 'class:stale-read' } } },

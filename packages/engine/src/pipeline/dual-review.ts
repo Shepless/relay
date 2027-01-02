@@ -41,18 +41,22 @@ interface Merged {
   readonly summary: string | undefined;
 }
 
+/** Most blocking first: the order summaries are told in. */
+const SEVERITY: Record<ReviewVerdict, number> = { needs_decision: 0, changes_needed: 1, approve_with_fixes: 2, approve: 3 };
+
 const unique = (lines: readonly string[]): string[] => [...new Set(lines)];
 
 /**
  * The one ruling of rulings in owner order. A repair is handed every blocking finding of every reviewer in one list; an
- * approval keeps all findings, `[small]` notes included, on its record for the owner to read.
+ * approval keeps all findings, `[small]` notes included, on its record for the owner to read. Summaries lead with the most
+ * blocking reviewer's, equals in owner order.
  */
 export function mergeRulings(rulings: readonly Ruling[]): Merged {
   const has = (verdict: ReviewVerdict): boolean => rulings.some((ruling) => ruling.verdict === verdict);
   const verdict: ReviewVerdict = has('needs_decision') ? 'needs_decision' : has('changes_needed') ? 'changes_needed'
     : rulings.every((ruling) => ruling.verdict === 'approve') ? 'approve' : 'approve_with_fixes';
   const all = rulings.flatMap((ruling) => ruling.findings);
-  const summaries = rulings.flatMap((ruling) => (ruling.summary ? [ruling.summary] : []));
+  const summaries = rulings.toSorted((a, b) => SEVERITY[a.verdict] - SEVERITY[b.verdict]).flatMap((ruling) => (ruling.summary ? [ruling.summary] : []));
   return {
     primary: Math.max(0, rulings.findIndex((ruling) => ruling.verdict === verdict)),
     verdict,

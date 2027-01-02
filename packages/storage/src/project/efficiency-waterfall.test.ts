@@ -22,18 +22,22 @@ test('slice waterfall: each step carries its latest worker session, null when it
   expect(steps.map((step) => [step.stepName, step.sessionId])).toEqual([['build', 's-build'], ['review', 's-a'], ['review', 's-b'], ['merge', null]]);
 });
 
-test('slice waterfall: first-round parallel lanes read as try 1; an untagged retry and a later round keep their numbers', () => {
+test('slice waterfall: parallel lanes share a round and keep their own ruling and summary; a re-review is round 2', () => {
   const db = migratedProjectDb();
   db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'First', 1, 1, 1);
     INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('w', 'm1', 'Waterfall', 1, 'active', 1, 1);
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r1', 'w', 'Go', '[]', 'active', 10, 10);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, config_json, workflow_slug, workflow_kind, state, created_at, updated_at) VALUES
-      ('l1', 'r1', 'review', 'review', 1, '{"round":"x","lane":0,"firstTry":true}', 'feature', 'delivery', 'done', 20, 20),
-      ('l2', 'r1', 'review', 'review', 2, '{"round":"x","lane":1,"firstTry":true}', 'feature', 'delivery', 'done', 20, 20),
-      ('l3', 'r1', 'review', 'review', 3, '{}', 'feature', 'delivery', 'done', 30, 30),
-      ('l4', 'r1', 'review', 'review', 4, '{"round":"y","lane":0,"firstTry":true}', 'feature', 'delivery', 'done', 40, 40);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, config_json, verdict, summary, workflow_slug, workflow_kind, state, created_at, updated_at) VALUES
+      ('l1', 'r1', 'review', 'review', 1, '{"round":"x","lane":0}', 'changes_needed', 'Fix it.\n\nApproved.', 'feature', 'delivery', 'done', 20, 20),
+      ('l2', 'r1', 'review', 'review', 2, '{"round":"x","lane":1}', 'approve', 'Approved.', 'feature', 'delivery', 'done', 20, 20),
+      ('l3', 'r1', 'review', 'review', 3, '{"round":"y","lane":0}', 'approve', 'Fixed.', 'feature', 'delivery', 'done', 40, 40);
+    UPDATE step_dispatches SET config_json = json_set(config_json, '$.own.summary', 'Fix it.') WHERE id = 'l1';
   `);
   const steps = readSliceWaterfall(plainConnection(db), 'w')?.steps ?? [];
-  expect(steps.map((step) => step.attempt)).toEqual([1, 1, 3, 4]);
+  expect(steps.map(({ attempt, round, lane, laneCount, verdict, summary }) => [attempt, round, lane, laneCount, verdict, summary])).toEqual([
+    [1, 1, 1, 2, 'changes_needed', 'Fix it.'],
+    [2, 1, 2, 2, 'approve', 'Approved.'],
+    [3, 2, undefined, undefined, 'approve', 'Fixed.'],
+  ]);
 });
