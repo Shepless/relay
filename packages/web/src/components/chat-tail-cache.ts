@@ -13,7 +13,7 @@ export interface ChatTail {
 }
 
 /** How many of a chat's newest items its tail keeps. */
-export const TAIL_ITEMS = 200;
+const TAIL_ITEMS = 200;
 /** How many chats' tails are kept in memory, and how many in IndexedDB, the least recently written dropped first. */
 const IN_MEMORY = 16;
 const PERSISTED = 32;

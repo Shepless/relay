@@ -2,9 +2,8 @@ import { configDefaults, defineConfig } from 'vitest/config';
 import { BENCH_TESTS, checkBudget } from './scripts/check-budget.mjs';
 import { SlowestFirstSequencer } from './scripts/vitest-sequencer.mjs';
 
-// Tests always run as `test`: a host or container that exports NODE_ENV=production would otherwise resolve React and
-// Node built-ins for production under jsdom (no `act`, empty `node:path`), failing every web test. Relay's own build
-// host exports it, so `npm run check` could not pass there without this line; it is not part of the CPU budget.
+// Tests always run as `test`: a host or container that exports NODE_ENV=production would otherwise change how React
+// and other dependencies resolve under test. Relay's own build host exports it; it is not part of the CPU budget.
 process.env.NODE_ENV = 'test';
 
 // One runner for all five packages. Tests run in Node; fake timers come from `vi.useFakeTimers()`.

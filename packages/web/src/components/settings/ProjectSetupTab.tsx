@@ -21,7 +21,7 @@ const NO_CHECKS: readonly CheckRow[] = [];
 const STANDING = { passing: { tone: 'completed', text: 'Passing' }, failing: { tone: 'failed', text: 'Failing' } } as const;
 
 /** "Linux, macOS · 2 folders", or "Off" while nothing is set. */
-export function machineSummary(machine: MachineDraft): string {
+function machineSummary(machine: MachineDraft): string {
   if (machineIsOff(machine)) return 'Off';
   const systems = machine.os.length === 0 ? 'Any system' : machine.os.map((os) => OS_LABELS[os]).join(', ');
   return machine.path.length === 0 ? systems : `${systems} · ${machine.path.length} ${machine.path.length === 1 ? 'folder' : 'folders'}`;

@@ -170,7 +170,7 @@ const ACTION_DISPATCH: Readonly<Record<SurfaceActionKind, (action: SurfaceAction
 };
 
 /** Shared dispatcher mapping every closed `SurfaceActionKind` to navigation, Lead handoff, or caller callbacks. */
-export function useSurfaceAction(options: UseSurfaceActionOptions = {}) {
+function useSurfaceAction(options: UseSurfaceActionOptions = {}) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<RenderedSurface | null>(null);
   const mountedRef = useRef(true);

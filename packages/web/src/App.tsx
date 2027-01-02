@@ -57,7 +57,7 @@ interface AppProps {
 }
 
 /** Catches an unexpected render crash so the owner sees a way back instead of a blank page. */
-export class CrashBoundary extends Component<{ readonly reload: () => void; readonly children: ReactNode }, { readonly crash: { readonly error: unknown } | null }> {
+class CrashBoundary extends Component<{ readonly reload: () => void; readonly children: ReactNode }, { readonly crash: { readonly error: unknown } | null }> {
   override state: { readonly crash: { readonly error: unknown } | null } = { crash: null };
   static getDerivedStateFromError(error: unknown) {
     return { crash: { error } };

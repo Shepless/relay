@@ -26,14 +26,14 @@ function writeStored(projectId: string, drafts: readonly Draft[]): void {
 }
 
 /** The comments waiting for `projectId`'s Lead Chat, kept until sent or removed. A stable array between changes. */
-export function pendingDiffComments(projectId: string): readonly Draft[] {
+function pendingDiffComments(projectId: string): readonly Draft[] {
   const waiting = memory.get(projectId) ?? readStored(projectId);
   if (waiting.length > 0) memory.set(projectId, waiting);
   return waiting;
 }
 
 /** Keeps `drafts` for Lead Chat's composer (none empties the wait). */
-export function setPendingDiffComments(projectId: string, drafts: readonly Draft[]): void {
+function setPendingDiffComments(projectId: string, drafts: readonly Draft[]): void {
   if (drafts.length === 0) memory.delete(projectId);
   else memory.set(projectId, drafts);
   writeStored(projectId, drafts);

@@ -20,7 +20,7 @@ export function wheelZoomFactor(deltaY: number, deltaMode = 0) {
   return 1.12 ** -Math.max(-1, Math.min(1, notches));
 }
 
-export function zoomAroundPoint(view: View, targetZoom: number, anchor: Point, destination = anchor): View {
+function zoomAroundPoint(view: View, targetZoom: number, anchor: Point, destination = anchor): View {
   const zoom = clampZoom(targetZoom);
   const ratio = zoom / view.zoom;
   return {

@@ -110,7 +110,7 @@ function runnerSnapshotOf(
 }
 
 /** Pure mount/identity guard: initial mount (`prev === undefined`) and identical keys never animate. */
-export function swapOf(prev: string | undefined, next: string): 'none' | 'swap' {
+function swapOf(prev: string | undefined, next: string): 'none' | 'swap' {
   if (prev === undefined || prev === next) return 'none';
   return 'swap';
 }

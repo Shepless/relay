@@ -260,7 +260,7 @@ const DETAIL_KEYS = ['milestone', 'release', 'trigger', 'part', 'item', 'edge', 
 const NESTED_KEYS = ['slice', 'run', 'issue'] as const;
 
 /** How deep the owner has drilled within the current screen (0 on home or a top-level list). */
-export function navDepthOf(location: AppLocation): number {
+function navDepthOf(location: AppLocation): number {
   if (location.kind !== 'project') return 0;
   const has = (key: string) => hasParam(location.params, key);
   return Number(DETAIL_KEYS.some(has)) + Number(NESTED_KEYS.some(has));

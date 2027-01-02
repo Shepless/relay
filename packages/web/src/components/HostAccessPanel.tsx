@@ -61,7 +61,7 @@ const formOf = (access: Access): Form => ({
 const TWO_PART_TLDS: ReadonlySet<string> = new Set(['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'com.br', 'com.sg', 'co.za', 'co.in', 'com.mx']);
 
 /** The parent domain of the host Relay is opened on, as a wildcard preview domain guess; null where no public parent exists (IPs, localhost, private suffixes, single labels). */
-export function suggestPreviewDomain(hostname: string): string | null {
+function suggestPreviewDomain(hostname: string): string | null {
   const host = hostname.trim().toLowerCase().replace(/\.$/, '');
   if (!isPublicHostname(host)) return null;
   const labels = host.split('.');

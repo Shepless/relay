@@ -102,7 +102,7 @@ function ChartModal({ title, view, onOpenChange, children }: {
  * A validated spec drawn in the code frame with a Chart/Table toggle and Expand. `onSelect(index)` makes each bar, point or
  * segment activatable: by click or tap, or by Enter or Space on the item the arrow keys have reached.
  */
-export function Chart({ spec, height = 240, onSelect }: { readonly spec: ChartSpec; readonly height?: number; readonly onSelect?: (index: number) => void }) {
+function Chart({ spec, height = 240, onSelect }: { readonly spec: ChartSpec; readonly height?: number; readonly onSelect?: (index: number) => void }) {
   const { drawn, title, controls, modal } = useChart(spec, height, onSelect);
   return (
     <BlockFrame title={title} actions={controls} className="bg-card">

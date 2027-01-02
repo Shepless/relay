@@ -39,7 +39,7 @@ const ACTIONS_TOOLS = {
   contract: /^src\/(?:actions|(?:tools|tool-schemas|registry)\.ts$)/,
   engine: /^src\/(?:tools\/|actions|views\/(?:[\w-]+-handlers|session|chat-reads)\.ts$|pipeline\/coordinator\.ts$)/,
 };
-// Shared test fixtures (`fixture.ts`, `*.fixture.ts`, `chat-card-fixture.ts`) and the storage test kit.
+// Shared test fixtures (`fixture.ts`, `*.fixture.ts`) and the storage test kit.
 const FIXTURE = /(?:^|\/)[\w.-]*fixture\.ts$|(?:^|\/)testing\//;
 
 const full = (reason) => ({ full: true, reason });

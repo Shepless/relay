@@ -14,12 +14,9 @@ const HEAVY_FIRST = [
   'packages/engine/src/architecture/archify-adapter.test.ts',
   'packages/engine/src/git/worktrees.test.ts',
   'packages/engine/src/git/merge-batch.test.ts',
-  'packages/web/src/screens/LeadChat.test.tsx',
   'packages/engine/src/pipeline/playbook-runner.test.ts',
   'packages/server/tests/control/server-ops.test.ts',
   'packages/engine/src/views/chat.test.ts',
-  'packages/web/src/screens/Workflows.test.tsx',
-  'packages/web/src/screens/Work.test.tsx',
   'packages/engine/src/pipeline/crash-restart.test.ts',
   'packages/engine/src/pipeline/exit-gate.test.ts',
 ];

@@ -1,7 +1,7 @@
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 
 /** How long a closed drawer stays mounted: comfortably past `--overlay-close` (tokens.css). */
-export const EXIT_MS = 400;
+const EXIT_MS = 400;
 
 const Closing = createContext(false);
 

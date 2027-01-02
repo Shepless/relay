@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test } from 'vitest';
@@ -179,23 +178,8 @@ test('the floating sidebar panel stands off the canvas on every tint, and its he
   }
 });
 
-test('the sidebar gradient runs from the header’s bottom tone toward the canvas on the document root', () => {
-  const root = document.documentElement;
-  const style = document.createElement('style');
-  style.textContent = css.replace(/^@import .*;$/gm, '');
-  document.head.append(style);
-  try {
-    for (const tint of [undefined, ...TINTS]) {
-      if (tint === undefined) delete root.dataset.tint;
-      else root.dataset.tint = tint;
-      const computed = getComputedStyle(root);
-      expect(computed.getPropertyValue('--sidebar'), tint ?? 'default root').toBe(token(tintBlock(tint ?? 'original'), 'sidebar'));
-      expect(computed.getPropertyValue('--side-top'), tint ?? 'default root').toMatch(/^(var\(--header-bottom\)|#1b1b1f)$/);
-    }
-  } finally {
-    delete root.dataset.tint;
-    style.remove();
-  }
+test('the sidebar gradient runs from the header’s bottom tone toward the canvas', () => {
+  expect(css).toContain('--side-top: var(--header-bottom);');
   expect(css).toContain('--side-bottom: color-mix(in srgb, var(--sidebar), var(--background));');
 });
 

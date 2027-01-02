@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect, test } from 'vitest';
 
-const src = resolve(__dirname, '..');
+const src = resolve(__dirname, '../src');
 const read = (path: string) => readFileSync(join(src, path), 'utf8');
 const css = read('styles/tokens.css');
 
