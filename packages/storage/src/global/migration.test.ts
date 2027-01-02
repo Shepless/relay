@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { legacyRecipeToConfig, workflowProblems } from '@relay-v3/contract';
-import { afterEach, expect, test } from 'vitest';
+import { legacyRecipeToConfig, RPC_CATALOG, workflowProblems } from '@relay-v3/contract';
+import { afterEach, expect, onTestFinished, test } from 'vitest';
 import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
 import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
 
@@ -822,4 +822,322 @@ test('054 keeps host access, stores a public https URL, and holds a hook only wi
   expect(plan("SELECT repo FROM github_webhooks WHERE state <> 'removed' AND next_sync_at <= 9 ORDER BY next_sync_at, repo")).toContain('github_webhooks_due');
   expect(plan("SELECT repo FROM github_webhooks WHERE state = 'verified'")).toContain('github_webhooks_verified');
   expect(plan('SELECT repo FROM github_webhooks WHERE hook_id = 2')).toContain('github_webhooks_hook');
+});
+
+test('040 gives stored heads a priority, keeps every row, and starts High alerts on and the rest off', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 39));
+  db.exec("INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'A', '/w/a', 0, 1, 'A', 1)");
+  db.exec("INSERT INTO inbox_head_meta (project_id, synced_at, needs_count) VALUES ('p1', 5, 2)");
+  const insert = db.prepare(`INSERT INTO inbox_head (project_id, kind, entity_id, bucket, occurrence, occurred_at, title, snoozed_until)
+    VALUES ('p1', 'question', ?, ?, '1', 1, 't', ?)`);
+  insert.run('a', 'needs_you', null);
+  insert.run('b', 'needs_you', 900);
+  insert.run('c', 'ready_to_land', null);
+  insert.run('d', 'activity', null);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 40));
+
+  expect(db.prepare('SELECT entity_id AS id, priority FROM inbox_head ORDER BY id').all()).toEqual([
+    { id: 'a', priority: 'high' }, { id: 'b', priority: 'high' }, { id: 'c', priority: 'normal' }, { id: 'd', priority: 'low' },
+  ]);
+  expect(db.prepare('SELECT needs_count AS needs, high_count AS high FROM inbox_head_meta').all()).toEqual([{ needs: 2, high: null }]);
+  expect(storeAt(db, { now: 0 }).settings.get().notifyEvents).toMatchObject({ highSignIn: true, highQuestion: true });
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const plan = db.prepare("EXPLAIN QUERY PLAN DELETE FROM host_inbox_state WHERE project_id = 'p1'").all() as { detail: string }[];
+  expect(plan.map(({ detail }) => detail)).toEqual([expect.stringContaining('host_inbox_state_project')]);
+});
+
+test('041 drops the buckets, keeps a head saved in the current shape, and forgets one saved before it', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 40));
+  const project = db.prepare('INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES (?, ?, ?, ?, 1, ?, 1)');
+  for (const [at, id] of ['old', 'current'].entries()) project.run(id, id, `/w/${id}`, at, id);
+  db.exec("INSERT INTO inbox_head_meta (project_id, synced_at, high_count) VALUES ('old', 5, NULL), ('current', 5, 1)");
+  const card = JSON.stringify({ badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion', actions: [{ verb: 'open', label: 'Open' }] });
+  const insert = db.prepare(`INSERT INTO inbox_head (project_id, kind, entity_id, bucket, priority, occurrence, occurred_at, title, capability_json)
+    VALUES (?, 'question', 'q', 'needs_you', 'high', '1', 1, 't', ?)`);
+  insert.run('old', null);
+  insert.run('current', card);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(storeAt(db, { now: 0 }).inboxHead.listAll(0)).toMatchObject([{ projectId: 'current', counts: { high: 1 }, items: [{ entityId: 'q', priority: 'high', badge: 'Question' }] }]);
+  expect(db.prepare('SELECT project_id AS id FROM inbox_head').all()).toEqual([{ id: 'current' }]);
+  expect(db.prepare("SELECT name FROM pragma_table_info('inbox_head') WHERE name = 'bucket'").all()).toEqual([]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('an upgraded host loses the retired alert types: stored head rows go, and saved switches for them are ignored', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 42));
+  db.exec("INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'A', '/w/a', 0, 1, 'A', 1)");
+  db.exec("INSERT INTO inbox_head_meta (project_id, synced_at, high_count) VALUES ('p1', 5, 1)");
+  const insert = db.prepare(`INSERT INTO inbox_head (project_id, kind, entity_id, priority, occurrence, occurred_at, title, capability_json)
+    VALUES ('p1', 'chat', ?, ?, '1', 1, 't', ?)`);
+  insert.run('kept', 'high', JSON.stringify({ alertKey: 'highReminder' }));
+  insert.run('gone', 'normal', JSON.stringify({ alertKey: 'normalReply' }));
+  db.prepare('UPDATE settings SET notify_inbox_json = ?').run(JSON.stringify({ normalReply: true, lowShipped: true, highQuestion: false }));
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(db.prepare('SELECT entity_id AS id FROM inbox_head').all()).toEqual([{ id: 'kept' }]);
+  const { settings } = storeAt(db, { now: 0 });
+  const upgraded = settings.get();
+  expect(RPC_CATALOG['global.settings.get'].output.safeParse({ settings: upgraded }).ok).toBe(true);
+  expect(upgraded.notifyEvents).toMatchObject({ highQuestion: false, highApproval: true });
+  expect(upgraded.notifyEvents).not.toHaveProperty('normalReply');
+  settings.set({ notify: false });
+  expect(JSON.parse((db.prepare('SELECT notify_inbox_json AS json FROM settings').get() as { json: string }).json)).toEqual({ highQuestion: false });
+});
+
+test('042, 044, 046 and 047 give existing projects, workers and settings their defaults, and check what they hold', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 41));
+  db.exec("INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'A', '/w/a', 0, 1, 'A', 1)");
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 43));
+  db.prepare("INSERT INTO workers (id, name, credential_hash, created_at) VALUES ('w1', 'box', ?, 1)").run('a'.repeat(64));
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(db.prepare('SELECT remote_mode AS mode, remote_needs_json AS needs FROM projects').all()).toEqual([{ mode: 'local', needs: '[]' }]);
+  expect(db.prepare('SELECT paused, labels_json AS labels, ignored_tools_json AS tools FROM workers').all()).toEqual([{ paused: 0, labels: '[]', tools: '[]' }]);
+  expect(db.prepare('SELECT local_labels_json AS labels, local_ignored_tools_json AS tools FROM settings').all()).toEqual([{ labels: '[]', tools: '[]' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  for (const change of ['paused = 2', "labels_json = 'xcode'", "ignored_tools_json = 'claude'"]) {
+    expect(() => db.exec(`UPDATE workers SET ${change}`), change).toThrow(/CHECK/);
+  }
+  const plan = (sql: string) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(({ detail }) => detail);
+  expect(plan("DELETE FROM worker_projects WHERE project_id = 'p1'")).toEqual([expect.stringContaining('worker_projects_project')]);
+  expect(plan("SELECT id FROM workers WHERE credential_hash = 'x'")).toEqual([expect.stringContaining('(credential_hash=?)')]);
+});
+
+test('045 reprices the daily ledger from saved tokens, leaving tokens and unlisted models alone', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 44));
+  // Each token kind is a different power of ten, so no rate can swap.
+  db.exec(`INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p', 'P', '/tmp/p', 0, 1, 'P', 1);
+    INSERT INTO token_usage_daily (day_utc, project_id, subscription_id, runner, model, role, turns, input_tokens, output_tokens,
+      cache_read_tokens, cache_write_tokens, cost_usd) VALUES
+      ('2026-10-01', 'p', 's', 'codex', 'gpt-6.3-astra', 'delivery', 1, 1000000, 100000, 10000000, 2000000, 900),
+      ('2026-10-01', 'p', 's', 'claude', 'claude-provider/Claude-Opus-5-5-20261101[1m]', 'lead', 1, 1000000, 0, 0, 0, 900),
+      ('2026-10-01', 'p', 's', 'claude', 'sonnet', 'other', 1, 1000000, 0, 0, 0, 900),
+      ('2026-10-01', 'p', 's', 'claude', 'mystery', 'delivery', 1, 1000000, 0, 0, 0, 5),
+      ('2026-10-01', 'p', 's', 'claude', 'opus', 'playbook', 1, 0, 0, 0, 0, 3)`);
+  const tokens = 'SELECT model, turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM token_usage_daily ORDER BY model';
+  const before = db.prepare(tokens).all();
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(db.prepare('SELECT model, round(cost_usd, 9) AS usd FROM token_usage_daily ORDER BY model').all()).toEqual([
+    { model: 'claude-provider/Claude-Opus-5-5-20261101[1m]', usd: 4 },
+    { model: 'gpt-6.3-astra', usd: 36 }, // 8 input + 4 output + 4 cached read + 20 cache write
+    { model: 'mystery', usd: 5 },
+    { model: 'opus', usd: 3 },
+    { model: 'sonnet', usd: 2 },
+  ]);
+  expect(db.prepare(tokens).all()).toEqual(before);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  db.close();
+});
+
+test('049 uncaps AI steps and raises short idle limits while preserving model links and adapter limits', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 48));
+  db.exec(`
+    INSERT INTO workflows (id, slug, title, kind, uses_worktree, on_failure, built_in, updated_at)
+      VALUES ('w', 'custom', 'Custom', 'delivery', 1, 'pause_owner', 0, 1);
+    INSERT INTO workflow_steps (id, workflow_id, position, step_name, step_type, timeout_ms, idle_timeout_ms) VALUES
+      (10, 'w', 0, 'build', 'agent', 3600000, 600000),
+      (11, 'w', 1, 'review', 'review', 900000, NULL),
+      (12, 'w', 2, 'repair', 'repair', 900000, 1800000),
+      (13, 'w', 3, 'test', 'command', 900000, 300000),
+      (14, 'w', 4, 'approve', 'gate', 86400000, NULL),
+      (15, 'w', 5, 'merge', 'merge', 600000, NULL);
+    INSERT INTO workflow_step_models (step_id, position, runner, model) VALUES (10, 0, 'claude', 'opus');
+  `);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 49));
+
+  expect(db.prepare('SELECT id, timeout_ms AS wall, idle_timeout_ms AS idle FROM workflow_steps ORDER BY id').all()).toEqual([
+    { id: 10, wall: null, idle: 1_200_000 },
+    { id: 11, wall: null, idle: null },
+    { id: 12, wall: null, idle: 1_800_000 },
+    { id: 13, wall: 900_000, idle: 300_000 },
+    { id: 14, wall: 86_400_000, idle: null },
+    { id: 15, wall: 600_000, idle: null },
+  ]);
+  expect(db.prepare('SELECT step_id, model FROM workflow_step_models').all()).toEqual([{ step_id: 10, model: 'opus' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(() => db.exec('UPDATE workflow_steps SET timeout_ms = 0')).toThrow(/CHECK/);
+});
+
+test('050 lifts delivery merge limits to cover the check step and renames clashing custom steps', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 49));
+  db.exec(`
+    INSERT INTO workflows (id, slug, title, kind, uses_worktree, on_failure, built_in, updated_at) VALUES
+      ('a', 'a', 'A', 'delivery', 1, 'pause_owner', 0, 1),
+      ('b', 'b', 'B', 'delivery', 1, 'pause_owner', 0, 1),
+      ('c', 'c', 'C', 'delivery', 1, 'pause_owner', 0, 1);
+    INSERT INTO workflow_steps (id, workflow_id, position, step_name, step_type, adapter, enabled, timeout_ms) VALUES
+      (1, 'a', 0, 'test', 'command', 'project-check', 0, 1800000),
+      (2, 'a', 1, 'merge', 'merge', 'merge-queue', 1, 600000),
+      (3, 'b', 0, 'test', 'command', 'project-check', 1, NULL),
+      (4, 'b', 1, 'merge', 'merge', 'merge-queue', 1, 600000),
+      (5, 'c', 0, 'check_repair', 'repair', NULL, 1, NULL),
+      (6, 'c', 1, 'post_rebase_repair', 'repair', NULL, 1, NULL),
+      (7, 'c', 2, 'merge', 'merge', 'merge-queue', 1, 600000);
+  `);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(db.prepare("SELECT id, timeout_ms AS wall FROM workflow_steps WHERE step_type = 'merge' ORDER BY id").all())
+    .toEqual([{ id: 2, wall: 1_800_000 }, { id: 4, wall: null }, { id: 7, wall: 1_200_000 }]);
+  expect(db.prepare('SELECT step_name FROM workflow_steps WHERE workflow_id = ? ORDER BY position').all('c'))
+    .toEqual([{ step_name: 'check_repair_step' }, { step_name: 'post_rebase_repair_step' }, { step_name: 'merge' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('051 drops delivery check steps from host workflows and project overrides, closes positions up and leaves release and thinking alone', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 50));
+  db.exec(`
+    INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'P', '/tmp/p', 0, 1, 'P', 1);
+    INSERT INTO workflows (id, project_id, slug, title, kind, uses_worktree, on_failure, built_in, updated_at) VALUES
+      ('d', NULL, 'd', 'D', 'delivery', 1, 'pause_owner', 0, 1),
+      ('d-p1', 'p1', 'd', 'D', 'delivery', 1, 'pause_owner', 0, 1),
+      ('r', NULL, 'r', 'R', 'release', 0, 'pause_owner', 0, 1),
+      ('t', NULL, 't', 'T', 'thinking', 0, 'pause_owner', 0, 1);
+    INSERT INTO workflow_steps (id, workflow_id, position, step_name, step_type, adapter, enabled) VALUES
+      (1, 'd', 0, 'build', 'agent', NULL, 1),
+      (2, 'd', 1, 'test', 'command', 'project-check', 1),
+      (3, 'd', 2, 'merge', 'merge', 'merge-queue', 1),
+      (11, 'd-p1', 0, 'test', 'command', 'project-check', 1),
+      (12, 'd-p1', 1, 'build', 'agent', NULL, 1),
+      (13, 'd-p1', 2, 'merge', 'merge', 'merge-queue', 1),
+      (21, 'r', 0, 'verify', 'command', 'project-check', 1),
+      (31, 't', 0, 'think', 'agent', NULL, 1),
+      (32, 't', 1, 'check', 'command', 'project-check', 1);
+  `);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  const steps = (workflowId: string) => db.prepare('SELECT step_name, position FROM workflow_steps WHERE workflow_id = ? ORDER BY position').all(workflowId);
+  const buildThenMerge = [{ step_name: 'build', position: 0 }, { step_name: 'merge', position: 1 }];
+  expect([steps('d'), steps('d-p1'), steps('r'), steps('t')]).toEqual([
+    buildThenMerge,
+    buildThenMerge,
+    [{ step_name: 'verify', position: 0 }],
+    [{ step_name: 'think', position: 0 }, { step_name: 'check', position: 1 }],
+  ]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const { workflows } = storeAt(db, { now: 1 });
+  const delivery = [...workflows.list(), ...workflows.list('p1')].map((scoped) => scoped.workflow).filter((workflow) => workflow.kind === 'delivery');
+  expect(delivery.some((workflow) => workflow.id === 'd-p1')).toBe(true);
+  for (const workflow of delivery) expect([workflow.slug, workflowProblems(workflow)]).toEqual([workflow.slug, []]);
+});
+
+test('052 adds a strict pull request table that goes with its project and finds due checks by index', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 51));
+  db.exec("INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'P', '/tmp/p', 0, 1, 'P', 1)");
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  const insert = (kind: string, summary = '{}') =>
+    db.prepare("INSERT INTO github_pulls (project_id, repo, pr_number, pr_kind, local_id, title, url, branch, summary_json) VALUES ('p1', 'o/r', 1, ?, 's1', 't', 'u', 'b', ?)").run(kind, summary);
+  expect(() => insert('other')).toThrow(/CHECK/);
+  expect(() => insert('slice', 'not json')).toThrow(/CHECK/);
+  insert('slice');
+  expect(() => insert('milestone')).toThrow(/UNIQUE|PRIMARY/);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  const plan = db
+    .prepare("EXPLAIN QUERY PLAN SELECT project_id, repo, pr_number, failures FROM github_pulls WHERE resolved_at IS NULL AND next_at <= 5 ORDER BY next_at, project_id, pr_number LIMIT 10")
+    .all()
+    .map((row) => String(row.detail));
+  expect(plan).toEqual([expect.stringContaining('USING INDEX github_pulls_due')]);
+
+  db.exec("DELETE FROM projects WHERE id = 'p1'");
+  expect(db.prepare('SELECT count(*) AS n FROM github_pulls').get()).toEqual({ n: 0 });
+});
+
+test('055 preserves host state, fences handoffs and indexes ordered recovery pages', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 54));
+  db.exec(`
+    INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p', 'P', '/p', 0, 1, 'P', 1);
+    INSERT INTO previews (project_id, state) VALUES ('p', 'failed');
+    INSERT INTO github_pulls (project_id, repo, pr_number, pr_kind, local_id, title, url, branch, next_at)
+      VALUES ('p', 'o/r', 1, 'slice', 's', 't', 'u', 'b', 42);
+    INSERT INTO trigger_wake_hints (project_id, has_preview_trigger) VALUES ('p', 1);
+  `);
+  const conn = plainConnection(db);
+  const migrations = GLOBAL_MIGRATIONS.slice(0, 55);
+  expect(migrate(conn, migrations)).toBe(1);
+  expect(migrate(conn, migrations)).toBe(0);
+  expect(db.prepare('SELECT state, failure_occurrence FROM previews').get()).toEqual({ state: 'failed', failure_occurrence: 0 });
+  expect(db.prepare('SELECT next_at, sync_generation, sync_due_at FROM github_pulls').get()).toEqual({ next_at: 42, sync_generation: 0, sync_due_at: null });
+  expect(db.prepare('SELECT has_preview_trigger, child_generation, unclean_since FROM trigger_wake_hints').get())
+    .toEqual({ has_preview_trigger: 1, child_generation: null, unclean_since: null });
+
+  const enqueue = db.prepare('INSERT INTO pending_handoffs (project_id, occurred_at, detail, due_at) VALUES (?, 1, ?, 1)');
+  expect(() => enqueue.run('missing', 'failed')).toThrow(/FOREIGN KEY/);
+  expect(() => enqueue.run('p', 'é'.repeat(1025))).toThrow(/CHECK/);
+  const first = enqueue.run('p', 'failed').lastInsertRowid;
+  expect(() => db.exec("UPDATE pending_handoffs SET detail = 'changed'")).toThrow(/immutable/);
+  db.exec('DELETE FROM pending_handoffs');
+  const second = enqueue.run('p', 'failed').lastInsertRowid;
+  expect(second).toBeGreaterThan(first);
+  const stamp = db.prepare('UPDATE previews SET failure_occurrence = ?');
+  stamp.run(second);
+  expect(() => stamp.run(first)).toThrow(/cannot decrease/);
+
+  expect(() => db.exec('UPDATE github_pulls SET sync_due_at = 1')).toThrow(/CHECK/);
+  db.exec('UPDATE github_pulls SET sync_generation = 1, sync_due_at = 1');
+  expect(() => db.exec('UPDATE trigger_wake_hints SET child_generation = 1, unclean_since = 1')).toThrow(/CHECK/);
+  db.exec('UPDATE trigger_wake_hints SET next_schedule_at = 2, child_generation = 1, unclean_since = 1');
+  expect(() => db.exec('UPDATE trigger_wake_hints SET child_generation = NULL')).toThrow(/CHECK/);
+
+  const indexed = (index: string, sql: string) => {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql} LIMIT 10`).all();
+    expect(plan.map((row) => row.detail)).toEqual([expect.stringMatching(new RegExp(`^SEARCH .* USING (COVERING )?INDEX ${index} `))]);
+  };
+  indexed('pending_handoffs_project', "SELECT sequence, detail FROM pending_handoffs WHERE project_id = 'p' AND sequence > 0 ORDER BY sequence");
+  indexed('pending_handoffs_due', 'SELECT project_id FROM pending_handoffs WHERE due_at <= 5 ORDER BY due_at, project_id, sequence');
+  indexed('github_pulls_sync_due', 'SELECT project_id, pr_number, sync_generation FROM github_pulls WHERE sync_due_at <= 5 ORDER BY sync_due_at, project_id, pr_number');
+  indexed('trigger_wake_unclean', 'SELECT project_id FROM trigger_wake_hints WHERE unclean_since <= 5 ORDER BY unclean_since, project_id');
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+  db.exec("DELETE FROM projects WHERE id = 'p'");
+  expect(db.prepare('SELECT sequence FROM pending_handoffs').all()).toEqual([]);
+  db.close();
+});
+
+const through060 = GLOBAL_MIGRATIONS.slice(0, 60);
+
+test.each(['fresh', 'complete', 'partial'])('060 keeps a single coherent model (%s)', scenario => {
+  const fresh = scenario === 'fresh';
+  const db = migratedGlobalDb(fresh ? [] : GLOBAL_MIGRATIONS.slice(0, 59));
+  onTestFinished(() => db.close());
+  if (!fresh) db.prepare(`UPDATE settings SET architecture_model_runner='general', architecture_model_model='old',
+    architecture_model_effort='low', architecture_model_speed='fast', architecture_deep_model_runner='deep',
+    architecture_deep_model_model=?, architecture_deep_model_effort='high',
+    architecture_reader_model_runner='reader', architecture_reader_model_model='other'`).run(scenario === 'complete' ? 'new' : null);
+  const conn = plainConnection(db);
+  expect(migrate(conn, through060)).toBe(fresh ? 60 : 1);
+  expect(migrate(conn, through060)).toBe(0);
+  expect(db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name LIKE 'architecture_%' ORDER BY name").all()
+    .map(r => r.name)).toEqual(['effort', 'model', 'runner', 'speed'].map(field => 'architecture_model_' + field));
+  expect(Object.values(db.prepare(`SELECT architecture_model_runner, architecture_model_model,
+    architecture_model_effort, architecture_model_speed FROM settings`).get()!)).toEqual(fresh
+    ? [null, null, null, null] : scenario === 'complete' ? ['deep', 'new', 'high', null] : ['general', 'old', 'low', 'fast']);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('061 keeps every saved workflow, whose steps run all checks, and refuses names that are not JSON', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 60));
+  db.exec(`
+    INSERT INTO workflows (id, slug, title, kind, uses_worktree, on_failure, built_in, updated_at) VALUES ('a', 'a', 'A', 'delivery', 1, 'pause_owner', 0, 1);
+    INSERT INTO workflow_steps (workflow_id, position, step_name, step_type, adapter, timeout_ms) VALUES
+      ('a', 0, 'checks', 'command', 'project-check', 1000), ('a', 1, 'merge', 'merge', 'merge-queue', 1000);
+  `);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  const steps = storeAt(db, { now: 1 }).workflows.list()[0]!.workflow.steps;
+  expect(steps.map((step) => step.step_name)).toEqual(['checks', 'merge']);
+  expect(steps.some((step) => 'checkNames' in step)).toBe(false);
+  expect(() => db.exec("UPDATE workflow_steps SET check_names_json = 'lint'")).toThrow(/CHECK/);
 });

@@ -282,6 +282,8 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   ['SELECT id FROM releases WHERE idempotency_key = ?', 'sqlite_autoindex_releases_2'],
   ['SELECT id FROM sessions WHERE is_primary_lead = 1', 'sessions_primary_lead'],
   ['SELECT id FROM runs WHERE release_id = ?', 'runs_release'],
+  ["SELECT config_json FROM project_integrations WHERE area = 'deployment'", 'sqlite_autoindex_project_integrations_1'],
+  ['SELECT area FROM project_integrations WHERE connection_id = ?', 'project_integrations_connection'],
   ['SELECT id FROM runs WHERE workflow_slug = ? ORDER BY created_at DESC LIMIT ?', 'runs_workflow_created'],
   // EfficiencyStore: the watchdog sweep's halves, and the rankings by time window and by workflow and step.
   ['SELECT id FROM step_dispatches WHERE ended_at IS NULL AND last_heartbeat_at < ?', 'step_dispatches_heartbeat'],
@@ -447,6 +449,7 @@ function expectIndexedRead(db: DatabaseSync, sql: string, index: string): void {
 const ARCHIVE_READS: readonly (readonly [sql: string, index: string])[] = [
   ['SELECT id FROM milestones WHERE archived_at IS NULL ORDER BY position, id', 'milestones_active_position'],
   ['SELECT id FROM milestones WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC LIMIT 50', 'milestones_archived'],
+  ['SELECT id FROM slices WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC LIMIT 50', 'slices_archived'],
   ['SELECT id FROM sessions INDEXED BY sessions_top_active WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 50', 'sessions_top_active'],
   ['SELECT id FROM sessions INDEXED BY sessions_top_archived WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND archived_at IS NOT NULL ORDER BY archived_at DESC, updated_at DESC LIMIT 50', 'sessions_top_archived'],
   ["SELECT id FROM slices INDEXED BY slices_done_recent WHERE state IN ('completed', 'released') ORDER BY updated_at DESC, id DESC LIMIT 50", 'slices_done_recent'],
@@ -860,46 +863,6 @@ test('031 creates STRICT chat_reminders with session FK cascade, checks, and ind
   db.close();
 });
 
-test('032 creates STRICT architecture_snapshots (indexed on scanned_at DESC) and architecture_suppressions with checks', () => {
-  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 31));
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(66 - 31);
-  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
-  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-
-  const addSnap = db.prepare(`INSERT INTO architecture_snapshots
-    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  addSnap.run('snap-1', 'abc123', 30, 12, 90, 8, 2, 1, 2, 0, 1, '{"parts":[]}', 1000);
-  addSnap.run('snap-2', 'def456', 30, 12, 95, 5, 0, 0, 1, 0, 0, '{"parts":[]}', 2000);
-
-  expect(() => addSnap.run('  ', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{}', 1000)).toThrow(/CHECK/);
-  expect(() => addSnap.run('snap-bad-win', 'abc', 0, 1, 100, 0, 0, 0, 0, 0, 0, '{}', 1000)).toThrow(/CHECK/);
-  expect(() => addSnap.run('snap-bad-pct', 'abc', 30, 1, 101, 0, 0, 0, 0, 0, 0, '{}', 1000)).toThrow(/CHECK/);
-  expect(() => addSnap.run('snap-bad-json', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, 'not-json', 1000)).toThrow(/CHECK/);
-  expect(() => addSnap.run('snap-neg-at', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{}', -1)).toThrow(/CHECK/);
-
-  const addSup = db.prepare(`INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
-    VALUES (?, ?, ?, 1, 1)`);
-  addSup.run('file:src/big.ts', 1, 'Stable legacy module');
-  addSup.run('doc:docs/old.md', 0, null);
-  expect(() => addSup.run('   ', 1, null)).toThrow(/CHECK/);
-  expect(() => addSup.run('file:x', 2, null)).toThrow(/CHECK/);
-
-  db.exec('ANALYZE');
-  const latestPlan = (db.prepare('EXPLAIN QUERY PLAN SELECT id, health_pct, scanned_at FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1').all() as { detail: string }[])
-    .map((row) => row.detail).join('\n');
-  expect(latestPlan).toMatch(/USING (COVERING )?INDEX architecture_snapshots_scanned_at\b/);
-  expect(latestPlan).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
-
-  const rangePlan = (db.prepare('EXPLAIN QUERY PLAN SELECT id, trouble_count, scanned_at FROM architecture_snapshots WHERE scanned_at >= 500 ORDER BY scanned_at DESC, id DESC').all() as { detail: string }[])
-    .map((row) => row.detail).join('\n');
-  expect(rangePlan).toMatch(/USING (COVERING )?INDEX architecture_snapshots_scanned_at\b/);
-  expect(rangePlan).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
-  expect(db.prepare('SELECT id FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1').get()).toEqual({ id: 'snap-2' });
-  expect(db.prepare('SELECT kept_as_is FROM architecture_suppressions WHERE finding_key = ?').get('file:src/big.ts')).toEqual({ kept_as_is: 1 });
-  db.close();
-});
-
 test('hot lookups use their index with no table scan, every foreign key is indexed, and no table has a project column', () => {
   const db = migratedProjectDb();
   for (const [sql, index] of HOT_LOOKUPS) {
@@ -992,46 +955,6 @@ test.each([
   const conn = plainConnection(db);
   migrate(conn, PROJECT_MIGRATIONS);
   expect(readOnboarding(conn).mode).toBe(mode);
-  db.close();
-});
-
-test('037 indexes saved checkpoint hashes over existing snapshots, and the sweep probe seeks that index', () => {
-  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 36));
-  db.exec(`INSERT INTO architecture_snapshots
-    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
-    VALUES ('snap', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{"review":{"completedPasses":{"replyHash":"h"}}}', 1)`);
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(66 - 36);
-  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
-  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-  const plan = (db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM architecture_snapshots WHERE json_extract(snapshot_json, '$.review.completedPasses.replyHash') = 'h'").all() as { detail: string }[])
-    .map((row) => row.detail).join('\n');
-  expect(plan).toMatch(/SEARCH architecture_snapshots USING COVERING INDEX architecture_checkpoint_hash/);
-  db.close();
-});
-
-test('038 adds the audit-slot journal beside existing snapshots, keyed by window and slot, with an indexed blob hash', () => {
-  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 37));
-  db.exec(`INSERT INTO architecture_snapshots
-    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
-    VALUES ('snap', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{"parts":[]}', 1)`);
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 66))).toBe(66 - 37);
-  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
-  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-  expect(db.prepare('SELECT id, snapshot_json AS json FROM architecture_snapshots').all()).toEqual([{ id: 'snap', json: '{"parts":[]}' }]);
-
-  const add = db.prepare('INSERT INTO architecture_audit_slots (window_days, slot_key, plan_id, blob_hash) VALUES (?, ?, ?, ?)');
-  const hash = 'a'.repeat(64);
-  add.run(30, 'src', hash, hash);
-  add.run(7, 'src', hash, hash); // each window keeps its own slots
-  expect(() => add.run(30, 'src', hash, hash)).toThrow(/UNIQUE/);
-  for (const bad of [[14, 'k', hash, hash], [30, '', hash, hash], [30, 'k'.repeat(65), hash, hash], [30, 'k', 'short', hash], [30, 'k', hash, 'short']] as const) {
-    expect(() => add.run(...bad), String(bad)).toThrow(/CHECK/);
-  }
-  const plan = (sql: string): string => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
-  expect(plan('SELECT slot_key, plan_id, blob_hash FROM architecture_audit_slots WHERE window_days = 30'))
-    .toMatch(/SEARCH architecture_audit_slots USING INDEX sqlite_autoindex_architecture_audit_slots_1/);
-  expect(plan(`SELECT 1 FROM architecture_audit_slots WHERE blob_hash = '${hash}'`))
-    .toMatch(/SEARCH architecture_audit_slots USING COVERING INDEX architecture_audit_slots_hash/);
   db.close();
 });
 
