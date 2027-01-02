@@ -365,7 +365,7 @@ describe('inbox-parity', () => {
     const program = join(root, 'lead.mjs');
     await build({ platform: 'node', format: 'esm', bundle: true, outfile: program, stdin: {
       resolveDir: import.meta.dirname,
-      contents: "import { runRoutingChild } from '../../../engine/src/pipeline/assembled.fixture'; await runRoutingChild(process.argv[2], Number(process.argv[3]), 'inbox');",
+      contents: "import { runRoutingChild } from '../../../engine/tests/_helpers/assembled'; await runRoutingChild(process.argv[2], Number(process.argv[3]), 'inbox');",
     } });
     const child = fork(program, [root, String(now())], { execArgv: [], timeout: 5000 });
     const exited = once(child, 'exit');
