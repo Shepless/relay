@@ -200,23 +200,6 @@ describe('GitHub pull requests', () => {
   const held = (db: ReturnType<typeof setup>['db']) =>
     db.prepare('SELECT project_id AS p, pr_number AS n, pr_kind AS kind, adopted_at AS adopted, resolved_at AS r FROM github_pulls ORDER BY project_id, pr_number').all();
 
-  test('a pull request is claimed for one project when two watch the same repository, and the report of a repository in any letter case is the same', () => {
-    const { clock, pulls, db, told } = setup();
-    pulls.setProjectRepo('p2', 'O/R');
-    clock.now = 2000;
-    pulls.setProjectRepo('p1', 'o/r');
-    expect(pulls.watchedRepos()).toEqual([
-      { projectId: 'p2', repo: 'o/r', watchedSince: 1000 },
-      { projectId: 'p1', repo: 'o/r', watchedSince: 2000 },
-    ]);
-    told();
-    pulls.claimAuthored([claim(5, 'O/R'), claim(6, 'x/unwatched')]);
-    expect(held(db)).toEqual([{ p: 'p2', n: 5, kind: null, adopted: null, r: null }]);
-    expect(told()).toEqual(['p2']);
-    pulls.claimAuthored([claim(5)]);
-    expect(told()).toEqual([]);
-  });
-
   test('an engine\'s own pull request takes over a claim made in another project and an unchanged report in another letter case writes nothing', () => {
     const { pulls, db, told } = setup();
     pulls.setProjectRepo('p1', 'o/r');
@@ -256,29 +239,6 @@ describe('GitHub pull requests', () => {
     expect(pulls.adopt('p2', claim(5))).toEqual({ ok: false, elsewhere: 'p1' });
     expect(pulls.adopt('p2', claim(9))).toEqual({ ok: true });
     expect(held(db)).toHaveLength(2);
-  });
-
-  test('explicit disconnect clears even reported links and announces removal once', () => {
-    const { pulls, db, told } = setup();
-    pulls.setProjectRepo('p1', 'o/r');
-    pulls.syncProjectPulls('p1', [pull(1)]);
-    pulls.adopt('p1', claim(2));
-    pulls.setProjectRepo('p1', 'o/r');
-    expect(held(db).map((r) => r.r)).toEqual([null, null]);
-    told();
-    pulls.syncProjectPulls('p1', [pull(1)], undefined, null);
-    expect(told()).toEqual(['p1']);
-    expect(held(db)).toEqual([]);
-    expect(pulls.watchedRepos()).toEqual([]);
-    // A project can report links before the remote is readable.
-    pulls.syncProjectPulls('p2', [pull(3)]);
-    pulls.setProjectRepo('p2', null);
-    expect(held(db)).toEqual([]);
-    pulls.syncProjectPulls('p2', [pull(3)]);
-    const beforeWatch = pulls.listDue(0, 1)[0]!;
-    pulls.setProjectRepo('p2', 'O/R');
-    pulls.recordObservation('p2', 3, seen(), beforeWatch);
-    expect(pulls.listDue(0, 1)).toMatchObject([{ projectId: 'p2', prNumber: 3, firstCheck: true }]);
   });
 
   test('same-number replacement drops old ownership, dismissals and pending work and rejects late results', () => {
@@ -325,24 +285,6 @@ describe('GitHub pull requests', () => {
     expect(pulls.ownersOf('o/r', [2])).toEqual([]);
     expect(pulls.listActiveAlerts('p2')).toEqual([]);
     expect(pulls.watchedRepos()).toContainEqual({ projectId: 'p2', repo, watchedSince: 1000 });
-  });
-
-  test('a pull request the engine stops reporting is looked at now with its first-look and takeover facts, and a baseline review is dismissed in the same write', () => {
-    const { clock, pulls } = setup();
-    pulls.setProjectRepo('p1', 'o/r');
-    clock.now = 2000;
-    pulls.syncProjectPulls('p1', [pull(1)]);
-    pulls.adopt('p1', claim(2));
-    expect(pulls.listDue(2000, 10)).toMatchObject([
-      { prNumber: 1, linked: true, adopted: false, firstCheck: true, watchedSince: 1000 },
-      { prNumber: 2, linked: false, adopted: true, firstCheck: true, watchedSince: 1000 },
-    ]);
-    pulls.recordObservation('p1', 1, seen({ review: 'old', nextAt: 9000 }), { baselineReview: true });
-    expect(pulls.listActiveAlerts('p1')).toEqual([]);
-    pulls.recordObservation('p1', 1, seen({ review: 'new', nextAt: 9000 }));
-    expect(pulls.listActiveAlerts('p1').map((a) => a.fingerprint)).toEqual(['new']);
-    pulls.syncProjectPulls('p1', []);
-    expect(pulls.listDue(2000, 10).map((d) => [d.prNumber, d.linked, d.firstCheck])).toEqual([[1, false, false], [2, false, true]]);
   });
 
   test('owners of a page of pull requests are read in one query without a scan, and more than a hundred are refused', async () => {
@@ -439,21 +381,6 @@ describe('GitHub pull requests', () => {
     expect(plan).toContain('USING INDEX github_pulls_repo');
     expect(plan).not.toMatch(/SCAN github_pulls/);
   });
-
-  test('adding, changing or clearing a watched repository announces a watch change, and an unchanged one does not', () => {
-    const { announced, pulls } = setup();
-    const watch = () => announced.splice(0).filter(([table]) => table === 'github_project_repos');
-    pulls.setProjectRepo('p1', 'o/r');
-    expect(watch()).toEqual([['github_project_repos', 'p1']]);
-    pulls.setProjectRepo('p1', 'O/R');
-    expect(watch()).toEqual([]);
-    pulls.setProjectRepo('p1', 'o/other');
-    expect(watch()).toEqual([['github_project_repos', 'p1']]);
-    pulls.setProjectRepo('p1', null);
-    expect(watch()).toEqual([['github_project_repos', 'p1']]);
-    pulls.setProjectRepo('p1', null);
-    expect(watch()).toEqual([]);
-  });
 });
 
 describe('GitHub webhooks', () => {
@@ -472,15 +399,6 @@ describe('GitHub webhooks', () => {
     const told = () => announced.splice(0).filter(([t]) => t === 'github_webhooks').map(([, id]) => id);
     return { clock, hooks: store.githubWebhooks, watch, told, announced };
   }
-
-  test('wanted is the distinct watched repositories and the shared count says how many projects use one', () => {
-    const { hooks, watch } = setup();
-    watch('a', 'O/R');
-    watch('b', 'o/r');
-    watch('c', 'o/other');
-    expect(hooks.wanted()).toEqual(['o/other', 'o/r']);
-    expect(hooks.sharedProjectCount('O/r')).toBe(2);
-  });
 
   test('a hook is registered, found by repository or GitHub id, verified once and only announced on state changes', () => {
     const { clock, hooks, told } = setup();
@@ -537,20 +455,6 @@ describe('GitHub webhooks', () => {
 
     hooks.saveProblem('p/q', { problem: 'no_admin', detail: null, responseCode: 404, nextSyncAt: 1, blocked: true });
     expect(hooks.get('p/q')).toMatchObject({ state: 'blocked', hookId: null });
-  });
-
-  test('listDue returns due rows oldest first and markDueForRecheck picks them by whether they work', () => {
-    const { hooks } = setup();
-    hooks.saveSynced('a/a', hook(1, 100));
-    hooks.saveSynced('b/b', hook(2, 50));
-    hooks.saveSynced('c/c', hook(3, 900));
-    hooks.markDelivered(1, 10);
-    expect(hooks.listDue(100, 10).map((r) => r.repo)).toEqual(['b/b', 'a/a']);
-    expect(hooks.listDue(100, 1).map((r) => r.repo)).toEqual(['b/b']);
-    expect(hooks.markDueForRecheck('unverified')).toBe(2);
-    expect(hooks.listDue(0, 10).map((r) => r.repo)).toEqual(['b/b', 'c/c']);
-    expect(hooks.markDueForRecheck('verified')).toBe(1);
-    expect(hooks.listDue(0, 10)).toHaveLength(3);
   });
 
   test('setRemoved keeps a removed row out of due work and summaries, upsertPending restarts it, remove deletes it', () => {

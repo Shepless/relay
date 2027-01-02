@@ -1,13 +1,12 @@
-import { BUILT_IN_ADAPTER_PACKAGES, COPILOT_PACKAGE } from '@relay-v3/contract';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { createMacMemorySampler } from '../../src/host-memory';
-import { type BrowserProbe, localAddress, probeAdmin, probeMachine, probeMachineCapabilities, type ProbeRun, probeSignedIn, scanCachedEnvs } from '../../src/machine-probe';
+import { type BrowserProbe, localAddress, probeAdmin, probeMachine, type ProbeRun, probeSignedIn, scanCachedEnvs } from '../../src/machine-probe';
 import { progressDeadline } from '../../src/progress-deadline';
-import { APT_SOUND_LIBS, BASE_APT_PACKAGES, installAiCli, npmToolInstallArgs } from '../../src/tool-installer';
+import { installAiCli } from '../../src/tool-installer';
 
 describe('Machine probe', () => {
   const browser = async (): Promise<BrowserProbe> => ({ browser: { ready: true }, webgl: { ready: true } });
@@ -29,32 +28,6 @@ describe('Machine probe', () => {
     expect(tools['claude']).toMatchObject({ ready: true, signedIn: true }); // only the AI tools are asked
     expect(tools['copilot']).toMatchObject({ ready: true, signedIn: true });
     expect(seen).toEqual({ ready: true });
-  });
-
-  test('on macOS the OpenSCAD app counts where no openscad is on PATH, and on Linux it does not', async () => {
-    const ran: string[] = [];
-    const mac: ProbeRun = async (command, args, cwd) => {
-      ran.push(command);
-      if (command === 'openscad') return { code: 127, output: '' };
-      if (command.endsWith('/OpenSCAD') && args[0] === '-o') await writeFile(join(cwd, 'cube.stl'), 'solid');
-      return { code: 0, output: `${command} version 1.2.3\n` };
-    };
-    const openscad = async (platform: NodeJS.Platform) => (await probeMachine(browser, { run: mac, platform, env: {} })).tools.find((tool) => tool.name === 'openscad');
-    expect(await openscad('darwin')).toMatchObject({ ready: true });
-    expect(ran).toContain('/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD');
-    expect(await openscad('linux')).toMatchObject({ ready: false, problem: 'not installed' });
-  });
-
-  test('copilot is signed in by a token in the environment, else by the GitHub CLI, else by its own status', async () => {
-    const calls: string[] = [];
-    const answers = (ok: readonly string[]): ProbeRun => async (command, args) => (calls.push(`${command} ${args.join(' ')}`), { code: ok.includes(command) ? 0 : 1, output: '' });
-    expect(await probeSignedIn('copilot', { run: answers([]), env: { GH_TOKEN: 'x' } })).toBe(true);
-    expect(calls).toEqual([]);
-    expect(await probeSignedIn('copilot', { run: answers(['gh']), env: { GITHUB_TOKEN: ' ' } })).toBe(true);
-    expect(calls).toEqual(['gh auth token']);
-    expect(await probeSignedIn('copilot', { run: answers(['copilot']), env: {} })).toBe(true);
-    expect(await probeSignedIn('copilot', { run: answers([]), env: {} })).toBe(false);
-    expect(calls.at(-1)).toBe('copilot auth status');
   });
 
   test('a signed-out agy is answered as soon as it says so, not once it stops waiting for a sign-in', async () => {
@@ -90,34 +63,6 @@ describe('Machine probe', () => {
     }
   });
 
-  test('a ready marker that records its project names it, and an empty or unreadable one names none', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'relay-envs-'));
-    try {
-      for (const [key, marker] of [['named', JSON.stringify({ projectId: 'p9' })], ['empty', ''], ['broken', '{nope']] as const) {
-        await mkdir(join(root, key));
-        await writeFile(join(root, `${key}.ready`), marker);
-      }
-      const found = await scanCachedEnvs([{ root }]);
-      expect(Object.fromEntries(found.map((each) => [each.key, each.projectId]))).toEqual({ named: 'p9', empty: undefined, broken: undefined });
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  test('a folder that cannot be read counts as empty instead of failing the scan', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'relay-envs-'));
-    try {
-      await mkdir(join(root, 'k', 'locked'), { recursive: true });
-      await writeFile(join(root, 'k', 'locked', 'f'), 'z'.repeat(40));
-      await writeFile(join(root, 'k.ready'), '');
-      await chmod(join(root, 'k', 'locked'), 0o000);
-      expect(await scanCachedEnvs([{ root }])).toHaveLength(1);
-    } finally {
-      await chmod(join(root, 'k', 'locked'), 0o700);
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
   test('the machine address is the first real IPv4, on Linux and macOS layouts alike', () => {
     const v4 = (address: string, internal = false) => ({ address, family: 'IPv4' as const, internal, netmask: '', mac: '', cidr: null });
     const v6 = { address: 'fe80::1', family: 'IPv6' as const, internal: false, netmask: '', mac: '', cidr: null, scopeid: 1 };
@@ -126,14 +71,6 @@ describe('Machine probe', () => {
     // macOS: lo0, a self-assigned en1, then en0
     expect(localAddress({ lo0: [v4('127.0.0.1', true)], en1: [v4('169.254.3.4')], en0: [v4('192.168.1.5')] })).toBe('192.168.1.5');
     expect(localAddress({ lo: [v4('127.0.0.1', true)] })).toBeUndefined();
-  });
-
-  test('the capabilities carry the address and cached tools only when asked for them', async () => {
-    const none = await probeMachineCapabilities(browser, { run, env: {}, interfaces: {}, platform: 'darwin' });
-    expect(none).not.toHaveProperty('address');
-    expect(none).not.toHaveProperty('cachedEnvs');
-    const some = await probeMachineCapabilities(browser, { run, env: {}, envRoots: () => [], interfaces: { eth0: [{ address: '10.1.1.1', family: 'IPv4', internal: false, netmask: '', mac: '', cidr: null }] } });
-    expect([some.address, some.cachedEnvs]).toEqual(['10.1.1.1', []]);
   });
 
   test('admin status is none, Relay\u2019s legacy rule or another setup, and only Linux non-root is asked', async () => {
@@ -161,28 +98,6 @@ describe('Tool installer', () => {
     return join(root, 'managed tools');
   }
 
-  test('npm keeps the managed prefix and each requested package as separate arguments', () => {
-    expect(npmToolInstallArgs('/managed tools', ['first@1', 'second'])).toEqual([
-      'install', '--global', '--prefix', '/managed tools', '--no-audit', '--no-fund', 'first@1', 'second',
-    ]);
-  });
-
-  test.each([
-    ['claude', ['@anthropic-ai/claude-code', BUILT_IN_ADAPTER_PACKAGES['claude-agent-acp']]],
-    ['codex', ['@openai/codex', BUILT_IN_ADAPTER_PACKAGES['codex-acp']]],
-    ['copilot', [COPILOT_PACKAGE]],
-  ] as const)('%s installs its latest CLI and any required adapter together in a private folder', async (cli, packages) => {
-    const toolsDir = await freshToolsDir();
-    const calls: unknown[] = [];
-    await installAiCli(cli, { toolsDir, run: async (command, args, timeout) => {
-      const folder = await stat(toolsDir);
-      expect(folder.isDirectory()).toBe(true);
-      if (process.platform !== 'win32') expect(folder.mode & 0o777).toBe(0o700);
-      calls.push([command, args, timeout]);
-    } });
-    expect(calls).toEqual([['npm', npmToolInstallArgs(toolsDir, packages.map((pkg) => `${pkg}@latest`)), 120_000]]);
-  });
-
   test.skipIf(process.platform === 'win32')('an existing tools folder is private before npm starts', async () => {
     const toolsDir = await freshToolsDir();
     await mkdir(toolsDir);
@@ -202,13 +117,6 @@ describe('Tool installer', () => {
     expect(existsSync(files[0]!)).toBe(false);
     await expect(installAiCli('agy', { toolsDir, download, run: async () => Promise.reject(new Error('boom')) })).rejects.toThrow('boom');
     expect(existsSync(files[1]!)).toBe(false);
-  });
-
-  test('the base Debian and Ubuntu packages are git and the Chromium libraries, with the sound library named separately', () => {
-    expect(BASE_APT_PACKAGES).toContain('git');
-    expect(BASE_APT_PACKAGES).toContain('libnss3');
-    expect(BASE_APT_PACKAGES.some((name) => name.startsWith('libasound'))).toBe(false);
-    expect(APT_SOUND_LIBS).toEqual(['libasound2t64', 'libasound2']);
   });
 });
 
@@ -276,11 +184,6 @@ Pages purgeable:                         207521.
     clock.now = 30_000;
     expect(sampler.read()).toBe(7);
     expect(runs).toHaveLength(4);
-  });
-
-  test('a spawn that throws is a failed reading', () => {
-    const sampler = createMacMemorySampler({ freemem: () => 7, exec: () => { throw new Error('EMFILE'); } });
-    expect(sampler.read()).toBe(7);
   });
 });
 

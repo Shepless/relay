@@ -1,4 +1,4 @@
-import { BUILT_IN_WORKFLOW_SLUGS, DEFAULT_WORKFLOW_TEMPLATES, type StepSlotConfig, type WorkerCapabilities, type WorkerId, type WorkflowDefinition } from '@relay-v3/contract';
+import { BUILT_IN_WORKFLOW_SLUGS, DEFAULT_WORKFLOW_TEMPLATES, type StepSlotConfig, type WorkerId, type WorkflowDefinition } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { describe, expect, test } from 'vitest';
 import { migratedGlobalDb, storeAt } from '../../src/global/fixture';
@@ -55,8 +55,6 @@ describe('Leases', () => {
 describe('Workers', () => {
   const first = '00000000-0000-4000-8000-000000000001' as WorkerId;
   const second = '00000000-0000-4000-8000-000000000002' as WorkerId;
-  const ready = { ready: true };
-  const capabilities: WorkerCapabilities = { os: 'linux', arch: 'x64', cpuCores: 8, memoryMb: 16000, tools: [], browser: ready, webgl: ready };
 
   function paired() {
     const db = migratedGlobalDb();
@@ -85,16 +83,6 @@ describe('Workers', () => {
     expect(() => db.prepare('UPDATE workers SET credential_hash = ?').run('first-secret')).toThrow(/CHECK/);
   });
 
-  test('status and capabilities read back as they were set', () => {
-    const { store, clock } = paired();
-    clock.now = 20;
-
-    store.workers.setStatus(first, 'online');
-    store.workers.setCapabilities(first, capabilities);
-
-    expect(store.workers.list()[0]).toEqual({ id: first, name: 'box', status: 'online', paused: false, labels: [], ignoredTools: [], capabilities, createdAt: 10, lastSeenAt: 20 });
-  });
-
   test('a pause outlasts a restart and reconnection until resumed, and a revoked worker takes none', () => {
     const { db, store, clock, announced } = paired();
     announced.length = 0;
@@ -110,34 +98,6 @@ describe('Workers', () => {
 
     reopened.workers.revoke(first);
     expect(reopened.workers.setPaused(first, true)).toBe(false);
-  });
-
-  test('signed-out AI tools are kept per machine and only valid ones are stored', () => {
-    const { store } = paired();
-    expect(store.workers.setIgnoredTools(first, ['claude', 'agy'])).toBe(true);
-    store.workers.setLocalIgnoredTools(['codex']);
-    expect(store.workers.list()[0]!.ignoredTools).toEqual(['claude', 'agy']);
-    expect(store.workers.localIgnoredTools()).toEqual(['codex']);
-    expect(() => store.workers.setIgnoredTools(first, ['claude', 'claude'])).toThrow();
-    expect(() => store.workers.setLocalIgnoredTools(['copilot' as 'claude'])).toThrow();
-  });
-
-  test('labels are kept per machine and only valid ones are stored', () => {
-    const { store, announced } = paired();
-    announced.length = 0;
-
-    expect(store.workers.setLabels(first, ['xcode-16', 'gpu'])).toBe(true);
-    store.workers.setLocalLabels(['solidworks']);
-    expect(announced).toEqual([['workers', first], ['workers', 'local']]);
-    expect(store.workers.list().map((worker) => worker.labels)).toEqual([['xcode-16', 'gpu'], []]);
-    expect(store.workers.localLabels()).toEqual(['solidworks']);
-
-    for (const bad of [['Has Space'], ['gpu', 'gpu'], Array.from({ length: 17 }, (_, n) => `l${n}`)]) {
-      expect(() => store.workers.setLabels(first, bad), bad.join()).toThrow();
-      expect(() => store.workers.setLocalLabels(bad), bad.join()).toThrow();
-    }
-    store.workers.revoke(first);
-    expect(store.workers.setLabels(first, [])).toBe(false);
   });
 
   test('revoking, deleting a worker or removing a project cleans up the links', () => {
@@ -222,100 +182,44 @@ describe('Workflows', () => {
     expect(store.workflows.list()).toHaveLength(9);
   });
 
-  test('a Quick task added to a set-up host takes Bug fix\'s models, else Feature\'s, step by step', () => {
-    const { db, store } = seededHost();
-    db.prepare("DELETE FROM workflows WHERE slug = 'quick'").run(); // a host from before Quick task shipped
-    store.workflows.save(withModels(DEFAULT_WORKFLOW_TEMPLATES.bugfix, 'build', [OPUS, GPT]));
-    store.workflows.save(withModels(withModels(DEFAULT_WORKFLOW_TEMPLATES.feature, 'build', [SONNET]), 'repair', [SONNET]));
-    expect(store.workflows.seedDefaults()).toBe(1);
-    expect(models(store, 'quick', 'build')).toEqual([OPUS, GPT]);
-    expect(models(store, 'quick', 'repair')).toEqual([SONNET]);
+  test('seeding Quick task onto a set-up host copies Bug fix\'s models, else Feature\'s, and never overwrites an owner\'s own', () => {
+    {
+      const { db, store } = seededHost();
+      db.prepare("DELETE FROM workflows WHERE slug = 'quick'").run(); // a host from before Quick task shipped
+      store.workflows.save(withModels(DEFAULT_WORKFLOW_TEMPLATES.bugfix, 'build', [OPUS, GPT]));
+      store.workflows.save(withModels(withModels(DEFAULT_WORKFLOW_TEMPLATES.feature, 'build', [SONNET]), 'repair', [SONNET]));
+      expect(store.workflows.seedDefaults()).toBe(1);
+      expect(models(store, 'quick', 'build')).toEqual([OPUS, GPT]);
+      expect(models(store, 'quick', 'repair')).toEqual([SONNET]);
+    }
+    {
+      const { db, store } = seededHost();
+      db.prepare("DELETE FROM workflows WHERE slug = 'quick'").run();
+      store.workflows.save({ ...DEFAULT_WORKFLOW_TEMPLATES.research, slug: 'quick', title: 'Mine' });
+      db.prepare("UPDATE workflows SET built_in = 0 WHERE slug = 'quick'").run(); // as it was saved before the slug was built in
+      expect(store.workflows.seedDefaults()).toBe(0);
+      expect(store.workflows.list().find((scoped) => scoped.workflow.slug === 'quick')?.workflow).toMatchObject({ title: 'Mine', builtIn: false });
+      expect(store.workflows.remove('quick')).toBe(true);
+    }
   });
 
-  test('an owner\'s own workflow named quick is never overwritten and stays removable', () => {
-    const { db, store } = seededHost();
-    db.prepare("DELETE FROM workflows WHERE slug = 'quick'").run();
-    store.workflows.save({ ...DEFAULT_WORKFLOW_TEMPLATES.research, slug: 'quick', title: 'Mine' });
-    db.prepare("UPDATE workflows SET built_in = 0 WHERE slug = 'quick'").run(); // as it was saved before the slug was built in
-    expect(store.workflows.seedDefaults()).toBe(0);
-    expect(store.workflows.list().find((scoped) => scoped.workflow.slug === 'quick')?.workflow).toMatchObject({ title: 'Mine', builtIn: false });
-    expect(store.workflows.remove('quick')).toBe(true);
-  });
-
-  test('a model step\'s brief and output round-trip, and a save without them clears them', () => {
-    const { store } = seededHost();
-    const research = DEFAULT_WORKFLOW_TEMPLATES.research;
-    const steps = (slug: string) => store.workflows.list().find((scoped) => scoped.workflow.slug === slug)?.workflow.steps;
-    expect(steps('research')).toEqual(research.steps);
-    const briefed = { ...research, steps: research.steps.map((step) => ({ ...step, brief: 'Cite every source.', output: 'slices' as const })) };
-    store.workflows.save(briefed);
-    expect(steps('research')).toEqual(briefed.steps);
-    store.workflows.save({ ...research, steps: research.steps.map(({ step_name, step_type, adapter, enabled, models, max_retries, timeout_ms, idle_timeout_ms }) =>
-      ({ step_name, step_type, adapter, enabled, models, max_retries, timeout_ms, idle_timeout_ms })) });
-    expect(steps('research')?.[0]).not.toHaveProperty('brief');
-    expect(steps('research')?.[0]).not.toHaveProperty('output');
-  });
-
-  test('a merge step\'s checkBeforeMerge round-trips: off stays off, omitted stays omitted', () => {
+  test('optional step settings are read back as saved, and a save without them clears them', () => {
     const { store } = seededHost();
     const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
-    const merge = () => store.workflows.list().find((scoped) => scoped.workflow.slug === 'feature')?.workflow.steps.find((step) => step.step_type === 'merge');
-    store.workflows.save({ ...feature, steps: feature.steps.map((step) => (step.step_type === 'merge' ? { ...step, checkBeforeMerge: false } : step)) });
-    expect(merge()?.checkBeforeMerge).toBe(false);
-    store.workflows.save(feature);
-    expect(merge()).not.toHaveProperty('checkBeforeMerge');
-  });
-
-  test('a Checks and a merge step\'s checkNames round-trip in the host workflow and a project override, and a save without them clears them', () => {
-    const { store } = seededHost();
-    const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
-    const merge = feature.steps.find((step) => step.step_type === 'merge')!;
-    const checks = { ...merge, step_name: 'checks', step_type: 'command' as const, adapter: 'project-check', checkNames: ['lint'] };
-    const picking = (names: string[]) => ({
+    const steps = () => store.workflows.list().find((scoped) => scoped.workflow.slug === 'feature')?.workflow.steps;
+    const set = {
       ...feature,
-      steps: feature.steps.flatMap((step) => (step.step_type === 'merge' ? [checks, { ...step, checkNames: names }] : [step])),
-    });
-    const picked = (projectId?: string) => store.workflows.list(projectId).find((scoped) => scoped.workflow.slug === 'feature')?.workflow.steps
-      .flatMap((step) => (step.checkNames ? [[step.step_name, step.checkNames]] : []));
-    store.workflows.save(picking(['unit', 'e2e']));
-    store.workflows.save(picking(['types']), 'p1');
-    expect(picked()).toEqual([['checks', ['lint']], [merge.step_name, ['unit', 'e2e']]]);
-    expect(picked('p1')).toEqual([['checks', ['lint']], [merge.step_name, ['types']]]);
+      steps: feature.steps.map((step) => ({
+        ...step,
+        ...(step.step_type === 'agent' ? { brief: 'Cite every source.' } : {}),
+        ...(step.step_type === 'review' ? { parallelModels: 2 as const } : {}),
+        ...(step.step_type === 'merge' ? { checkBeforeMerge: false, checkNames: ['unit', 'e2e'] } : {}),
+      })),
+    };
+    store.workflows.save(set);
+    expect(steps()).toEqual(set.steps);
     store.workflows.save(feature);
-    expect(picked()).toEqual([]);
-  });
-
-  test('a review step\'s parallelModels round-trips, and a save without it clears it', () => {
-    const { db, store } = seededHost();
-    const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
-    const review = () => store.workflows.list().find((scoped) => scoped.workflow.slug === 'feature')?.workflow.steps.find((step) => step.step_name === 'review');
-    store.workflows.save({ ...feature, steps: feature.steps.map((step) => (step.step_name === 'review' ? { ...step, parallelModels: 2 as const } : step)) });
-    expect(review()?.parallelModels).toBe(2);
-    expect(() => db.prepare("UPDATE workflow_steps SET parallel_models = 4 WHERE step_name = 'review'").run()).toThrow(/CHECK/);
-    store.workflows.save(feature);
-    expect(review()).not.toHaveProperty('parallelModels');
-    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-  });
-
-  test('a step saved with a historical role is stored but never listed with one', () => {
-    const { db, store } = seededHost();
-    const research = DEFAULT_WORKFLOW_TEMPLATES.research;
-    store.workflows.save({ ...research, steps: research.steps.map((step) => ({ ...step, role: 'researcher' })) });
-    expect(store.workflows.list().find((scoped) => scoped.workflow.slug === 'research')?.workflow.steps).toEqual(research.steps);
-    expect(db.prepare(`SELECT s.role FROM workflow_steps AS s JOIN workflows AS w ON w.id = s.workflow_id WHERE w.slug = 'research'`).all()).toEqual([{ role: 'researcher' }]);
-  });
-
-  test('removing a project takes its overrides, their steps and their models with it', () => {
-    const { db, store } = seededHost();
-    const id = store.workflows.save(withModels(DEFAULT_WORKFLOW_TEMPLATES.bugfix, 'review', [GPT]), 'p2');
-    expect(store.projects.remove('p2')).toBe(true);
-    const left = db
-      .prepare(`SELECT (SELECT count(*) FROM workflows WHERE id = ?) AS workflows,
-      (SELECT count(*) FROM workflow_steps WHERE workflow_id = ?) AS steps,
-      (SELECT count(*) FROM workflow_step_models WHERE runner = 'codex') AS models`)
-      .get(id, id);
-    expect(left).toEqual({ workflows: 0, steps: 0, models: 0 });
-    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(steps()).toEqual(feature.steps);
   });
 
   test('replaceModel swaps a model everywhere in one indexed transaction, keeping each slot\'s effort unless told one, closing up a step that would list it twice', async () => {

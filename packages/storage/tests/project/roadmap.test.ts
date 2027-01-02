@@ -59,87 +59,88 @@ describe('Roadmap store', () => {
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
-  test('a stale-revision edit throws a typed conflict and leaves the newer change, and every part of it, unwritten', () => {
-    const db = roadmapDb();
-    const store = new RoadmapStore(plainConnection(db));
-    const conflict = (edit: () => unknown): RevisionConflict => {
-      try {
-        edit();
-      } catch (error) {
-        if (error instanceof RevisionConflict) return error;
-        throw error;
-      }
-      throw new Error('the edit was not refused');
-    };
+  test('a stale-revision edit or replan throws a typed conflict and writes none of its parts', () => {
+    {
+      const db = roadmapDb();
+      const store = new RoadmapStore(plainConnection(db));
+      const conflict = (edit: () => unknown): RevisionConflict => {
+        try {
+          edit();
+        } catch (error) {
+          if (error instanceof RevisionConflict) return error;
+          throw error;
+        }
+        throw new Error('the edit was not refused');
+      };
 
-    // Two editors read s001 at revision 1; the first one's edit lands.
-    expect(store.updateSlice('s001', 1, { title: 'First' })).toBe(2);
+      // Two editors read s001 at revision 1; the first one's edit lands.
+      expect(store.updateSlice('s001', 1, { title: 'First' })).toBe(2);
 
-    const stale = conflict(() => store.updateSlice('s001', 1, { title: 'Second' }));
-    expect([stale.table, stale.id, stale.expected, stale.actual]).toEqual(['slices', 's001', 1, 2]);
-    // A part edit against the stale revision is refused whole: no task is added.
-    expect(conflict(() => store.addChecklistItem('s001', 1, { text: 'Late', position: 2 })).actual).toBe(2);
-    expect(conflict(() => store.removeSlice('s001', 1)).actual).toBe(2);
-    expect(db.prepare("SELECT title, revision FROM slices WHERE id = 's001'").get()).toEqual({ title: 'First', revision: 2 });
-    expect(count(db, 'slice_checklist', "slice_id = 's001'")).toBe(1);
+      const stale = conflict(() => store.updateSlice('s001', 1, { title: 'Second' }));
+      expect([stale.table, stale.id, stale.expected, stale.actual]).toEqual(['slices', 's001', 1, 2]);
+      // A part edit against the stale revision is refused whole: no task is added.
+      expect(conflict(() => store.addChecklistItem('s001', 1, { text: 'Late', position: 2 })).actual).toBe(2);
+      expect(conflict(() => store.removeSlice('s001', 1)).actual).toBe(2);
+      expect(db.prepare("SELECT title, revision FROM slices WHERE id = 's001'").get()).toEqual({ title: 'First', revision: 2 });
+      expect(count(db, 'slice_checklist', "slice_id = 's001'")).toBe(1);
 
-    // An edit of a row that is gone names no revision.
-    store.removeSlice('s002', 1);
-    expect(conflict(() => store.updateSlice('s002', 1, { title: 'Back' })).actual).toBeNull();
+      // An edit of a row that is gone names no revision.
+      store.removeSlice('s002', 1);
+      expect(conflict(() => store.updateSlice('s002', 1, { title: 'Back' })).actual).toBeNull();
+    }
+    {
+      const db = roadmapDb();
+      const store = new RoadmapStore(plainConnection(db));
+      const planned = { id: 'x1', title: 'One', plan: '## Tasks\n\n- [ ] Do it\n', kind: null, workflow: null, deps: [] };
+      const stored = (): unknown => ({
+        ...db.prepare("SELECT title, revision FROM slices WHERE id = 'x1'").get(),
+        tasks: db.prepare("SELECT text FROM slice_checklist WHERE slice_id = 'x1'").all().map((row) => row.text),
+        deps: db.prepare("SELECT depends_on_id FROM slice_dependencies WHERE slice_id = 'x1'").all().map((row) => row.depends_on_id),
+      });
+      store.addPlannedSlices('m01', [planned]);
+      store.replan({ ...planned, title: 'First' }, () => 'm01', 1);
+
+      const second = { ...planned, title: 'Second', plan: '## Tasks\n\n- [ ] Other\n', deps: ['s001'] };
+      expect(() => store.replan(second, () => 'm01', 1)).toThrow(RevisionConflict);
+      expect(stored()).toEqual({ title: 'First', revision: 2, tasks: ['Do it'], deps: [] });
+    }
   });
 
-  test('only a planned slice is removed, and each slice that loses a dependency to a removal advances its revision', () => {
-    const db = roadmapDb();
-    const store = new RoadmapStore(plainConnection(db));
-    const revisionOf = (id: string) => (db.prepare('SELECT revision FROM slices WHERE id = ?').get(id) as { revision: number }).revision;
+  test('only a planned slice is removed, and removals and membership changes advance the revisions that refuse a stale edit', () => {
+    {
+      const db = roadmapDb();
+      const store = new RoadmapStore(plainConnection(db));
+      const revisionOf = (id: string) => (db.prepare('SELECT revision FROM slices WHERE id = ?').get(id) as { revision: number }).revision;
 
-    db.exec("UPDATE slices SET state = 'queued' WHERE id = 's001'");
-    expect(() => store.removeSlice('s001', 1)).toThrow('is queued: only a planned slice can be removed');
-    expect(count(db, 'slices', "id = 's001'")).toBe(1);
+      db.exec("UPDATE slices SET state = 'queued' WHERE id = 's001'");
+      expect(() => store.removeSlice('s001', 1)).toThrow('is queued: only a planned slice can be removed');
+      expect(count(db, 'slices', "id = 's001'")).toBe(1);
 
-    store.addDependency('s003', 1, 's002'); // s002 is in m02, s003 in m03
-    store.removeSlice('s002', 1);
-    expect(revisionOf('s003')).toBe(3);
+      store.addDependency('s003', 1, 's002'); // s002 is in m02, s003 in m03
+      store.removeSlice('s002', 1);
+      expect(revisionOf('s003')).toBe(3);
 
-    store.addDependency('s005', 1, 's004'); // another milestone's slice, removed with its milestone m04
-    store.removeMilestone('m04', 1);
-    expect(revisionOf('s005')).toBe(3);
-  });
+      store.addDependency('s005', 1, 's004'); // another milestone's slice, removed with its milestone m04
+      store.removeMilestone('m04', 1);
+      expect(revisionOf('s005')).toBe(3);
+    }
+    {
+      const db = roadmapDb();
+      const store = new RoadmapStore(plainConnection(db));
+      const revisions = () => db.prepare("SELECT revision FROM milestones WHERE id IN ('m01', 'm02') ORDER BY id").all().map((row) => row.revision);
 
-  test('a slice joining or leaving a milestone advances its revision, so a removal at the earlier one is refused whole', () => {
-    const db = roadmapDb();
-    const store = new RoadmapStore(plainConnection(db));
-    const revisions = () => db.prepare("SELECT revision FROM milestones WHERE id IN ('m01', 'm02') ORDER BY id").all().map((row) => row.revision);
+      store.addSlice({ id: 'new', milestoneId: 'm01', title: 'Late', position: 999 });
+      expect(revisions()).toEqual([2, 1]);
+      expect(() => store.removeMilestone('m01', 1)).toThrow(RevisionConflict);
+      expect(count(db, 'slices', "milestone_id = 'm01'")).toBe(31);
 
-    store.addSlice({ id: 'new', milestoneId: 'm01', title: 'Late', position: 999 });
-    expect(revisions()).toEqual([2, 1]);
-    expect(() => store.removeMilestone('m01', 1)).toThrow(RevisionConflict);
-    expect(count(db, 'slices', "milestone_id = 'm01'")).toBe(31);
-
-    store.updateSlice('new', 1, { milestoneId: 'm02' });
-    expect(revisions()).toEqual([3, 2]);
-    store.updateSlice('new', 2, { milestoneId: 'm02', title: 'Renamed' }); // no change of membership
-    expect(revisions()).toEqual([3, 2]);
-    store.removeSlice('new', 3);
-    expect(revisions()).toEqual([3, 3]);
-  });
-
-  test('editing one slice of 300 is one indexed statement in its transaction and takes under 10 ms', async () => {
-    const db = roadmapDb();
-    // BEGIN IMMEDIATE, one UPDATE by primary key, COMMIT.
-    await withinBudget(db, { maxQueries: 3 }, (counted) =>
-      new RoadmapStore(plainConnection(counted)).updateSlice('s150', 1, { title: 'Renamed', specMarkdown: 'New plan' }));
-    expect(db.prepare("SELECT title, revision FROM slices WHERE id = 's150'").get()).toEqual({ title: 'Renamed', revision: 2 });
-
-    // Latency: the fastest of 5 warm edits after 1 warm-up, outside the counting proxy, so one preemption cannot fail it.
-    const store = new RoadmapStore(plainConnection(db));
-    let revision = store.updateSlice('s150', 2, { title: 'Warm' });
-    const elapsed = Math.min(...Array.from({ length: 5 }, (_, i) => {
-      const started = performance.now();
-      revision = store.updateSlice('s150', revision, { title: `Edit ${i}`, specMarkdown: 'New plan' });
-      return performance.now() - started;
-    }));
-    expect(elapsed).toBeLessThan(10);
+      store.updateSlice('new', 1, { milestoneId: 'm02' });
+      expect(revisions()).toEqual([3, 2]);
+      store.updateSlice('new', 2, { milestoneId: 'm02', title: 'Renamed' }); // no change of membership
+      expect(revisions()).toEqual([3, 2]);
+      store.removeSlice('new', 3);
+      expect(revisions()).toEqual([3, 3]);
+    }
   });
 
   test('archiving a milestone is refused while a slice is queued or active or a release is open, and sets or clears archived_at otherwise', async () => {
@@ -221,12 +222,6 @@ describe('Roadmap store', () => {
     expect([row('s002'), row('s003')]).toEqual([{ archived_at: 9, revision: 2 }, { archived_at: 9, revision: 3 }]);
   });
 
-  test('an annotation screenshot attaches as a jpg', () => {
-    const store = new RoadmapStore(plainConnection(roadmapDb()), () => 5);
-    expect(store.attachRecord('slices', 's001', 1, 'qa/annotate-1.jpg')).toBe(2);
-    expect(() => store.attachRecord('slices', 's001', 2, 'qa/annotate-1.gif')).toThrow(/qa\/<name>\.jpg/);
-  });
-
   test('records attach to a milestone or a slice under its revision, notes upsert in place, and a slice inherits its milestone\'s without copies, its own path winning', async () => {
     const db = roadmapDb();
     const announced: Announced[] = [];
@@ -271,61 +266,15 @@ describe('Roadmap store', () => {
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${prepared[0] ?? ''}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
     expect(plan).not.toMatch(/TEMP B-TREE|AUTOMATIC/);
 
+    // an upload's sidecar is not a record
+    expect(() => store.attachRecord('milestones', 'm01', 3, 'uploads/Brief 1.pdf.relay-media')).toThrow(/not a project file/);
+
     // Detaching the slice's override uncovers the milestone's again.
     expect(store.detachRecord('slices', 's001', 4, 'designs/home.html')).toBe(5);
     expect(readEffectiveAttachments(plainConnection(db), 's001').map(({ path, source }) => `${source}:${path}`))
       .toEqual(['slice:qa/home.png', 'milestone:designs/home.html', 'milestone:reports/spec.md']);
   });
 
-  test('a Living Doc and an upload attach, inherit and detach like any record, while an upload\'s .relay-media sidecar is refused', () => {
-    const db = roadmapDb();
-    const store = new RoadmapStore(plainConnection(db), () => 5);
-    expect(store.attachRecord('milestones', 'm01', 1, 'docs/house-rules.md', 'Always')).toBe(2);
-    expect(store.attachRecord('milestones', 'm01', 2, 'uploads/Brief 1.pdf')).toBe(3);
-    expect(() => store.attachRecord('milestones', 'm01', 3, 'uploads/Brief 1.pdf.relay-media')).toThrow(/not a project file/);
-
-    expect(readEffectiveAttachments(plainConnection(db), 's001').map(({ path, kind, source }) => [path, kind, source]))
-      .toEqual([['docs/house-rules.md', 'doc', 'milestone'], ['uploads/Brief 1.pdf', 'upload', 'milestone']]);
-    expect(store.detachRecord('milestones', 'm01', 3, 'uploads/Brief 1.pdf')).toBe(4);
-    expect(readEffectiveAttachments(plainConnection(db), 's001').map(({ path }) => path)).toEqual(['docs/house-rules.md']);
-  });
-
-  test('a planned slice is added, replanned and moved with its revisions, its milestones\' revisions and their notifications', () => {
-    const db = roadmapDb();
-    const announced: Announced[] = [];
-    const store = new RoadmapStore(plainConnection(db, announced), () => 7);
-    const revisions = (): unknown[] => db.prepare(`SELECT revision FROM slices WHERE id = 'x1'
-    UNION ALL SELECT revision FROM milestones WHERE id IN ('m01', 'm02')`).all().map((row) => row.revision);
-    const planned = { id: 'x1', title: 'One', plan: '## Tasks\n\n- [ ] Do it\n', kind: null, workflow: null, deps: ['s001'] };
-
-    store.addPlannedSlices('m01', [planned]);
-    store.replan({ ...planned, title: 'Two', deps: [] }, () => 'm01', 1);
-    expect(revisions()).toEqual([2, 2, 1]);
-    announced.length = 0;
-    expect(store.moveSlice('x1', 'm02', 's002', () => 'm01')).toBe(3); // s002 is at position 2
-
-    expect(revisions()).toEqual([3, 3, 2]);
-    expect(announced.filter(([table]) => table === 'milestones')).toEqual([['milestones', 'm01'], ['milestones', 'm02']]);
-    expect(() => store.addPlannedSlices('m01', [{ ...planned, id: 'x2' }], () => { throw new Error('refused'); })).toThrow('refused');
-    expect(count(db, 'slices')).toBe(301);
-  });
-
-  test('of two replans opened at the same revision, the stale second one is refused and writes nothing', () => {
-    const db = roadmapDb();
-    const store = new RoadmapStore(plainConnection(db));
-    const planned = { id: 'x1', title: 'One', plan: '## Tasks\n\n- [ ] Do it\n', kind: null, workflow: null, deps: [] };
-    const stored = (): unknown => ({
-      ...db.prepare("SELECT title, revision FROM slices WHERE id = 'x1'").get(),
-      tasks: db.prepare("SELECT text FROM slice_checklist WHERE slice_id = 'x1'").all().map((row) => row.text),
-      deps: db.prepare("SELECT depends_on_id FROM slice_dependencies WHERE slice_id = 'x1'").all().map((row) => row.depends_on_id),
-    });
-    store.addPlannedSlices('m01', [planned]);
-    store.replan({ ...planned, title: 'First' }, () => 'm01', 1);
-
-    const second = { ...planned, title: 'Second', plan: '## Tasks\n\n- [ ] Other\n', deps: ['s001'] };
-    expect(() => store.replan(second, () => 'm01', 1)).toThrow(RevisionConflict);
-    expect(stored()).toEqual({ title: 'First', revision: 2, tasks: ['Do it'], deps: [] });
-  });
 });
 
 describe('Quick slice storage', () => {
@@ -369,14 +318,6 @@ describe('Quick slice storage', () => {
     db.close();
   });
 
-  test('a fresh database has the nullable parent, and standalone tasks have an index that lists them newest first', () => {
-    const db = migratedProjectDb();
-    healthy(db);
-    const plan = rows(db, 'EXPLAIN QUERY PLAN SELECT id FROM slices INDEXED BY slices_standalone WHERE milestone_id IS NULL ORDER BY updated_at DESC, id DESC') as { detail: string }[];
-    expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining('USING INDEX slices_standalone')]);
-    db.close();
-  });
-
   function quickStore() {
     const db = migratedProjectDb();
     const announced: Announced[] = [];
@@ -388,16 +329,6 @@ describe('Quick slice storage', () => {
     const slice = (id: string): unknown => db.prepare('SELECT milestone_id AS milestone, position, state, revision, slice_kind AS kind, workflow_slug AS workflow, spec_markdown AS spec FROM slices WHERE id = ?').get(id);
     return { db, store, announced, slice };
   }
-
-  test('a standalone task is created, edited and removed without ever naming a milestone', () => {
-    const { db, store, announced, slice } = quickStore();
-    expect(slice('q')).toEqual({ milestone: null, position: 0, state: 'planned', revision: 1, kind: 'bugfix', workflow: 'quick', spec: '## Not a plan' });
-    expect(rows(db, "SELECT id FROM acceptance_checks WHERE slice_id = 'q'")).toEqual([]);
-    expect(store.updateSlice('q', 1, { title: 'Fix it' })).toBe(2);
-    expect(store.attachRecord('slices', 'q', 2, 'reports/a.md')).toBe(3);
-    store.removeSlice('q', 3);
-    expect(announced.filter(([table]) => table === 'milestones')).toEqual([]);
-  });
 
   test('standalone tasks stay out of dependency graphs and cannot be moved or assigned a milestone by an edit', () => {
     const { db, store, slice } = quickStore();

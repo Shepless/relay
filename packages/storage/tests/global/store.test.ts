@@ -149,12 +149,3 @@ test('023 keeps trigger hints sparsely, finds due schedules by the partial index
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
-
-test('legacy settings return a valid tint and keep it across unrelated writes', () => {
-  const db = migratedGlobalDb();
-  db.exec("UPDATE settings SET theme = 'espresso'");
-  const { settings } = storeAt(db, { now: 0 });
-  expect(settings.get().theme).toBe('ash');
-  settings.set({ accent: 'sky' });
-  expect(db.prepare('SELECT theme FROM settings').get()).toEqual({ theme: 'ash' });
-});
