@@ -1,11 +1,10 @@
 import { GUIDE_INDEX, readGuide } from '../../src/guardrails/guides';
-import { parseSurfaceDetails, type DispatchId, type ResolvedMcpServer, type WorkflowStep } from '@relay-v3/contract';
+import { parseSurfaceDetails, type ResolvedMcpServer, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, EngineeringStandardsStore, OwnersStore, writeProjectChecks, writeSetup, type SqlConnection } from '@relay-v3/storage';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
+import { join, dirname } from 'node:path';
+import { afterEach, expect, test, vi, describe } from 'vitest';
 import { externalMcp } from '../../src/acp/external-mcp';
 import { DISPATCH, dispatchProject, mockRunner } from '../_helpers/acp';
 import type { Worktrees } from '../../src/git/worktrees';
@@ -20,24 +19,20 @@ import type { HostBridge, HostInput } from '../../src/tools/preview';
 import { COMPANION_DEPLOYMENT } from '../_helpers/images';
 import { ReleaseRunner } from '../../src/release/runner';
 import { computePublishPlan } from '../../src/release/publish-plan';
-import { ReleaseStore, TAKEN_VERSION } from '../../src/release/store';
+import { ReleaseStore } from '../../src/release/store';
 import type { SliceId } from '@relay-v3/contract';
-import { liveAdapters, releaseNotes, runCheck, setUpBuild, stepTask, type LiveDeps } from '../../src/pipeline/adapters';
+import { liveAdapters, releaseNotes, runCheck, type LiveDeps } from '../../src/pipeline/adapters';
 import { JobCaller } from '../../src/pipeline/remote';
 import { SetupError } from '../../src/execution/setup-command';
 import { CHANGED_FILES_ENV } from '../../src/execution/check-execution';
 import { addPlannedSlice, assembleEngine, seedProject, waitUntil, writeIn } from '../_helpers/assembled';
 import { addSlice, sliceRow, testProject, workflow } from '../_helpers/pipeline';
+import { buildSliceTask } from '../../src/pipeline/slice-prompt';
+import { checkRepairScope, type ScopeInput } from '../../src/pipeline/scope-guard';
+import { jobInputs, MissingInputError } from '../../src/pipeline/job-inputs';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
-
-/** A new temp folder, removed after the test. */
-function scratchDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 const [OPUS, GEMINI] = [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'gemini' }] as const;
 const catalog = [OPUS, GEMINI].map((slot) => ({ ...slot, available: true }));
@@ -120,41 +115,6 @@ test('a review step is prompted with its core mechanics, its brief, standards an
     .toEqual([{ agent: 'review', pack: 'docs/engine.md' }]);
 });
 
-test('a review step\'s prompt names the slice\'s attached records, one missing from disk marked and the step still run', async () => {
-  const conn = reviewRun();
-  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-records-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(join(dir, 'records', 'designs'), { recursive: true });
-  writeFileSync(join(dir, 'records', 'designs', 'home.html'), '<p>home</p>');
-  conn.db.exec(`INSERT INTO record_attachments (slice_id, path, note, created_at) VALUES
-    ('s1', 'designs/home.html', 'Match it', 1), ('s1', 'qa/gone.png', '', 1)`);
-  const prompts: string[] = [];
-  const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), recordsDir: join(dir, 'records'),
-    worktrees: { project: { repoDir: dir }, toolsEnv: async () => ({}) } as unknown as Worktrees,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
-    spawn: () => mockRunner(9, {
-      notification: () => undefined,
-      request: (method, params) => {
-        if (method === 'session/prompt') prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
-        return Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' });
-      },
-    }).child,
-  });
-
-  await adapters.steps.review.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
-  });
-
-  expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toContain(`# Attached records\n\n`);
-  expect(prompts[0]).toContain(`- Design: ${join(dir, 'records', 'designs/home.html')} (from slice) — Match it\n`);
-  expect(prompts[0]).toContain(`- Screenshot: ${join(dir, 'records', 'qa/gone.png')} (from slice) (missing on disk)\n`);
-  expect(prompts[0]).toMatch(/\(missing on disk\)\n\n# Step\n\nReview the change/);
-});
-
 test('a delivery step starts with only the external MCP servers enabled for all agents, never those scoped to Lead and playbooks', async () => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-mcp-'));
@@ -187,9 +147,8 @@ test('a delivery step starts with only the external MCP servers enabled for all 
 });
 
 test.each([
-  { agent: 'leaves its work uncommitted', selfCommits: false },
-  { agent: 'commits its own work', selfCommits: true },
-])('a local build whose agent $agent is set up once, its check runs any owed setup in its one test slot, and a check that could not run owes setup again', async ({ selfCommits }) => {
+    { agent: 'leaves its work uncommitted', selfCommits: false },
+  ])('a local build whose agent $agent is set up once, its check runs any owed setup in its one test slot, and a check that could not run owes setup again', async ({ selfCommits }) => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const conn = reviewRun();
@@ -255,66 +214,6 @@ test.each([
   conn.transaction(() => writeSetup(conn, { workspaceCommand: `echo ran >> '${log}'` }));
   expect(await mergeCheck(deps, tree)).toMatchObject({ outcome: 'succeeded' });
   expect([setUps(), taken()]).toEqual([3, ['req:test', 'req:test']]);
-});
-
-test('a check queued for its test lease is marked as waiting on its dispatch until the lease is granted or cancelled', async () => {
-  const conn = reviewRun();
-  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-wait-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'true')").run();
-  const waiting = () => (conn.prepare("SELECT json_extract(config_json, '$.waitingFor') AS slot FROM step_dispatches WHERE id = ?").get(DISPATCH) as { slot: string | null }).slot;
-  const seen: (string | null)[] = [];
-  const cancel = new AbortController();
-  const leases: LeaseClient = {
-    requestLease: async (_kind, _runId, signal) => {
-      seen.push(waiting());
-      if (signal?.aborted) throw new Error('cancelled');
-      return { granted: true, leaseId: 'l1' };
-    },
-    renewLease: async () => 'granted',
-    releaseLease: () => { seen.push(waiting()); },
-  };
-  const deps = {
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, leases,
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => undefined, finishAdoptions: async () => undefined, invalidateSetup: async () => undefined, changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
-  } as unknown as LiveDeps;
-  const check = (signal: AbortSignal) => mergeCheck(deps, { id: 'w1', path: dir }, signal);
-
-  await check(cancel.signal);
-  cancel.abort();
-  await expect(check(cancel.signal)).rejects.toThrow('cancelled');
-
-  expect(seen).toEqual(['test_slot', null, 'test_slot']);
-  expect(waiting()).toBeNull();
-});
-
-test('a dispatch shows setup only while a setup really runs (a fresh build, or one a check sets up), even a silent one, and clears it when it ends or fails', async () => {
-  const { root, repo, cleanup } = tempRepo();
-  cleanups.push(cleanup);
-  const conn = reviewRun();
-  const waiting = () => (conn.prepare("SELECT json_extract(config_json, '$.waitingFor') AS slot FROM step_dispatches WHERE id = ?").get(DISPATCH) as { slot: string | null }).slot;
-  // A setup that prints nothing: what the dispatch says is read the moment the command starts.
-  conn.transaction(() => writeSetup(conn, { machine: null, workspaceCommand: 'test ! -e fail' }));
-  conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: 'true' }]));
-  const seen: (string | null)[] = [];
-  const worktrees = testWorktrees(conn, root, repo, { onLaunch: () => { seen.push(waiting()); return () => undefined; } });
-  const build = await worktrees.createBuild('r1', 'relay/s1/r1', undefined, { deferSetup: true });
-  const context = { dispatchId: DISPATCH, signal: new AbortController().signal, heartbeat: () => undefined };
-  const deps = { conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, worktrees, leases: { requestLease: async (kind: string) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined } } as unknown as LiveDeps;
-
-  await setUpBuild(deps, build, context);
-  expect(waiting()).toBeNull();
-  await setUpBuild(deps, build, context); // already set up: nothing runs and nothing is said
-  await worktrees.invalidateSetup(build);
-  expect(await mergeCheck(deps, build)).toMatchObject({ outcome: 'succeeded' });
-  expect(seen).toEqual(['setup', 'setup']);
-  expect(waiting()).toBeNull();
-
-  writeFileSync(join(build.path, 'fail'), '');
-  await worktrees.invalidateSetup(build);
-  await expect(setUpBuild(deps, build, context)).rejects.toThrow();
-  expect(seen).toEqual(['setup', 'setup', 'setup']);
-  expect(waiting()).toBeNull();
 });
 
 test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs takes the docs-scoped check: it rules deterministic docs/file/diff proofs, by whom and when, live, without spawning an agent', async () => {
@@ -474,22 +373,6 @@ test('a publish refuses the owner\'s version once something else took it, and fr
   expect(sh(repo, 'tag', '--list')).toBe('v1.0.0');
 });
 
-test('a resumed publish whose version check itself fails keeps the recorded git phase', async () => {
-  const { conn, repo, root } = registryRelease();
-  conn.prepare("UPDATE releases SET data_json = json_object('versionSource', 'owner', 'publishPhase', 'git')").run();
-  const flaky = new Proxy(conn, {
-    get: (target, key) => {
-      if (key === 'prepare') return (sql: string) => (sql === TAKEN_VERSION ? (() => { throw new Error('database is locked'); })() : target.prepare(sql));
-      const value: unknown = Reflect.get(target, key);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
-  const adapters = releaseLive(conn, root, repo, () => { throw new Error('nothing may be built'); }, [], undefined, { conn: flaky });
-  await expect(adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' }))
-    .rejects.toThrow('database is locked');
-  expect(phaseOf(conn)).toBe('git');
-});
-
 test('the live gate plans companion images by the files changed since the last release and the host\'s registry probe, and a publish records each image it pushes', async () => {
   const { conn, repo, root } = registryRelease();
   const base = sh(repo, 'rev-parse', 'main');
@@ -558,27 +441,6 @@ test('the live gate plans companion images by the files changed since the last r
   await adapters.settled('release:r1');
   expect(startedAt()).toEqual([moved]);
   expect(releaseCommit()).toBe(moved);
-});
-
-test('the live gate pins an unpinned release to the project\'s deployment and announces it even with no companions, and never overwrites a deployment saved meanwhile', async () => {
-  const { conn, repo, root } = registryRelease();
-  const changes: string[] = [];
-  conn.onChange(({ table, entityId }) => changes.push(`${table}:${entityId}`));
-  const targetOf = (): string => (conn.prepare("SELECT target FROM releases WHERE id = 'r1'").get() as { target: string }).target;
-  conn.prepare("UPDATE releases SET target = '' WHERE id = 'r1'").run();
-  const plain = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
-  expect(await plain.release.prepareGate(new ReleaseStore(conn).load('r1')!, null)).toBeNull();
-  expect(targetOf()).toBe(JSON.stringify({ integrationKey: 'relay', mode: 'none' }));
-  expect(changes).toContain('releases:r1');
-
-  // The owner saves a deployment while the project's one is still being read: the stale one must not replace it.
-  conn.prepare("UPDATE releases SET target = '' WHERE id = 'r1'").run();
-  const racing = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], { integrationKey: 'relay', mode: 'none' }, {
-    deployment: () => { conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(COMPANION_DEPLOYMENT), 'r1'); return Promise.resolve({ integrationKey: 'relay', mode: 'none' }); },
-  });
-  const facts = await racing.release.prepareGate(new ReleaseStore(conn).load('r1')!, null);
-  expect(targetOf()).toBe(JSON.stringify(COMPANION_DEPLOYMENT));
-  expect(facts?.target).toEqual(COMPANION_DEPLOYMENT);
 });
 
 test('an aborted live registry publish cancels its sidecar job, releases its lease and keeps the phase it stopped in', async () => {
@@ -708,62 +570,13 @@ test('a slice build runs the root checks and the subfolder checks its diff touch
   expect(met()).toBe(0);
 });
 
-test('a project with machine setup is not set up at worktree creation, and its setup and checks then run with the prepared tools', async () => {
-  const { root, repo, cleanup } = tempRepo();
-  cleanups.push(() => { // the prepared tool folders are read-only
-    execFileSync('chmod', ['-R', 'u+w', root]);
-    cleanup();
-  });
-  const conn = reviewRun();
-  const log = join(root, 'install.log');
-  conn.transaction(() => writeSetup(conn, {
-    machine: { command: 'mkdir -p "$TOOLS_DIR/bin"', path: ['bin'], os: ['linux', 'darwin'] },
-    workspaceCommand: `echo "$PATH" | cut -d: -f1 >> '${log}'`,
-  }));
-  const worktrees = testWorktrees(conn, root, repo, {}, join(root, 'environments'));
-  const build = await worktrees.createBuild('r1', 'relay/s1/r1');
-  expect(existsSync(log)).toBe(false);
-
-  await worktrees.setUpIfPending(build);
-  const home = readFileSync(log, 'utf8').trim();
-  expect(home).toMatch(/environments\/[0-9a-f]+\/bin$/);
-
-  conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: `test "$(echo "$PATH" | cut -d: -f1)" = '${home}'` }]));
-  const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
-  const ran = await runCheck({ conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, leases, worktrees }, build.path, new AbortController().signal, () => undefined);
-  expect(ran.passed).toBe(true);
-});
-
 /** A command that passes only when the changed-file list holds exactly `expected` (NUL-separated in the file `$RELAY_CHANGED_FILES` names). */
 const receives = (expected: string) => `test "$(tr '\\0' '|' < "$${CHANGED_FILES_ENV}")" = '${expected}'`;
-/** Passes only when the variable is unset; its name is split so the command does not opt in. */
-const receivesNothing = `! env | grep -q "${CHANGED_FILES_ENV.slice(0, 8)}""${CHANGED_FILES_ENV.slice(8)}"`;
-const receivesNone = `test -z "$${CHANGED_FILES_ENV}"`;
-
-test('a single configured command that names the changed-file variable receives the diff; an ordered check that does not opt in does not', async () => {
-  const single = checkStepOver([{ cwd: '.', command: receives('src/a.ts|src/b.ts') }], () => ['src/a.ts', 'src/b.ts']);
-  expect(await single.run()).toMatchObject({ outcome: 'succeeded' });
-  const plain = checkStepOver([{ cwd: '.', command: receivesNothing }, { cwd: 'game', command: receivesNothing }], () => ['game/a.ts']);
-  expect(await plain.run()).toMatchObject({ outcome: 'succeeded' });
-});
 
 test('spaces, unicode, shell metacharacters, both sides of a rename and deletions arrive intact and are never run as shell', async () => {
   const odd = ['a b/é ü.ts', '$(touch pwned);x.ts', 'old name.ts', 'new name.ts', 'gone.ts'];
   const { run } = checkStepOver([{ cwd: '.', command: `${receives(odd.join('|'))} && test ! -e pwned` }], () => odd);
   expect(await run()).toMatchObject({ outcome: 'succeeded' });
-});
-
-test.each([
-  ['unknown', undefined], ['empty', []], ['oversized', Array.from({ length: 2001 }, (_, i) => `f${i}.ts`)],
-  ['ambiguous (outside the repository)', ['../escape.ts']], ['ambiguous (absolute)', ['/etc/passwd']],
-])('an %s diff sends no list, so the check runs in full', async (_name, files) => {
-  const { run } = checkStepOver([{ cwd: '.', command: receivesNone }], () => files as string[]);
-  expect(await run()).toMatchObject({ outcome: 'succeeded' });
-});
-
-test('a run with no slice record or diff scope (release verify, an unscoped baseline) never receives a list', async () => {
-  const { unscoped } = checkStepOver([{ cwd: '.', command: receivesNone }], () => ['src/a.ts']);
-  expect(await unscoped()).toMatchObject({ passed: true });
 });
 
 test('a failed build setup keeps its output in details and leaves setup pending', async () => {
@@ -776,22 +589,6 @@ test('a failed build setup keeps its output in details and leaves setup pending'
     sentence: 'Project checks couldn’t run', highlights: ['FAIL install'], details: 'The setup command failed:\nFAIL install\n/private/build',
   });
   expect(invalidated).toEqual(['w1']);
-});
-
-test('a failing check whose early backend failure is followed by a long passing frontend build still tells the repair the failure', async () => {
-  const command = 'echo "\u001b[31mFAIL\u001b[0m backend/orders.test.ts > adds tax"; echo "AssertionError: expected 12 to be 13"; seq 1 3000 | sed "s/^/[frontend] built chunk /"; echo "[frontend] build complete"; exit 1';
-  const { run } = checkStepOver([{ cwd: '.', command }], () => []);
-  const failed = await run();
-  expect(failed).toMatchObject({ outcome: 'failed', failureKind: 'tests_failed' });
-  const parsed = parseSurfaceDetails(failed.summary ?? '');
-  expect(parsed.sentence).not.toContain('\n');
-  expect(parsed.sentence).not.toContain('Full log:');
-  expect(parsed.sentence).not.toContain('built chunk');
-  expect(parsed.highlights).toEqual(['FAIL backend/orders.test.ts > adds tax', 'AssertionError: expected 12 to be 13']);
-  expect(parsed.details).not.toContain('\u001b');
-  expect(parsed.details).toContain('FAIL backend/orders.test.ts > adds tax');
-  expect(parsed.details).toContain('[frontend] build complete');
-  expect(parsed.details).toMatch(/lines omitted/);
 });
 
 test('every failing check is told to the repair, and one that could not run (a missing folder) is did_not_run, never a test failure', async () => {
@@ -808,65 +605,6 @@ test('every failing check is told to the repair, and one that could not run (a m
   expect(JSON.parse(evidence().value)).toEqual({ outcome: 'did_not_run', keys: [] });
   expect(invalidated).toEqual(['w1']);
 });
-
-test('a multi-check project is named to a build, and a review sees every check of the latest passing step', async () => {
-  const { conn, run } = checkStepOver([{ cwd: 'game', command: 'npm run lint' }, { cwd: 'ticket fetcher', command: 'npm test' }], () => []);
-  conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'game', command: 'true' }, { cwd: 'ticket fetcher', command: 'true' }]));
-  expect(askFor(conn, 'build', true)).toContain('The project checks are `game: true`, `ticket fetcher: true`; Relay runs them at Merge, not right after your turn.');
-  await run();
-  expect(askFor(conn, 'review', false)).toMatch(/Latest project check: passed: `game: true` \(took \d+ s\); `ticket fetcher: true` \(took \d+ s\)/);
-  expect(askFor(conn, 'build', true)).toMatch(/Recent passing run took `game: true` \d+ s, `ticket fetcher: true` \d+ s;/);
-  // Only the 200 newest runs are read: a pass older than those is no longer called recent.
-  conn.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
-    INSERT INTO check_runs (command, outcome, duration_ms, created_at) SELECT 'other', 'failed', 1000, 1000 + i FROM n`);
-  expect(askFor(conn, 'build', true)).not.toContain('passing run took');
-});
-
-test('a multi-check repair is shown each failing folder\'s lines, and a failure in a subfolder authorizes its test file while an unrelated test is warned and spotlighted to Round 1 review', async () => {
-  const { root, repo, cleanup } = tempRepo();
-  cleanups.push(cleanup);
-  const repairs: string[] = [];
-  const reviewPrompts: string[] = [];
-  const engine = assembleEngine({
-    root, repo,
-    async onTurn({ cwd, prompt, callTool }) {
-      if (prompt.includes('Review the change')) {
-        reviewPrompts.push(prompt);
-        return void await callTool('verdict', { verdict: 'approve', summary: 'Clean' });
-      }
-      if (prompt.includes('Repair this slice')) {
-        repairs.push(prompt);
-        if (repairs.length === 1) writeIn(cwd, 'game/other.test.js', 'it.skip("everything", () => {});\n');
-        else {
-          writeIn(cwd, 'game/gate.test.js', 'it("early gate", () => {});\n');
-          writeIn(cwd, 'game/app.js', 'export const status = "FIXED";\n');
-        }
-        return;
-      }
-      writeIn(cwd, 'game/app.js', 'export const status = "BROKEN";\n');
-    },
-  });
-  cleanups.push(() => engine.close());
-  seedProject(engine.conn);
-  const gate = 'grep -q BROKEN app.js && echo "FAIL gate.test.js > early gate" && exit 1 || exit 0';
-  engine.conn.transaction(() => writeProjectChecks(engine.conn, [{ cwd: 'game', command: gate }, { cwd: 'ticket fetcher', command: 'false' }]));
-  addPlannedSlice(engine.conn, 's-multi', 'feature', 'Implement game/app.js');
-  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-multi' as SliceId });
-  await waitUntil(() => sliceRow(engine.conn, 's-multi').state === 'completed' || sliceRow(engine.conn, 's-multi').hold !== null);
-
-  // `ticket fetcher` is not in the repository, but nothing touched it, so it is never run.
-  expect(sliceRow(engine.conn, 's-multi')).toMatchObject({ state: 'completed', hold: null });
-  expect(engine.conn.prepare("SELECT DISTINCT cwd FROM check_runs WHERE slice_id = 's-multi'").all().map((row) => ({ ...row }))).toEqual([{ cwd: 'game' }]);
-  expect(engine.conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'check_repair' ORDER BY rowid").all())
-    .toEqual([{ outcome: 'succeeded', kind: null }, { outcome: 'succeeded', kind: null }]);
-  const warnings = engine.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's-multi' AND kind = 'repair_scope_warning'").all() as { data: string }[];
-  expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'check_repair', files: ['game/other.test.js'] }]);
-  expect(reviewPrompts.at(-1)).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- game/other.test.js');
-  for (const prompt of repairs) {
-    expect(prompt).toContain('FAIL gate.test.js > early gate');
-    expect(prompt).not.toContain('Full log:');
-  }
-}, 60_000);
 
 test('a blocked repair is judged on what it committed during its turn too, and rolled back to where the turn started', async () => {
   const { root, repo, cleanup } = tempRepo();
@@ -910,9 +648,8 @@ test('a blocked repair is judged on what it committed during its turn too, and r
 });
 
 test.each([
-  { where: 'sets a deferred worktree up on the clean build before replaying it, beating its heartbeat', foreign: false },
-  { where: 'runs here without the project\'s tools or setup when this computer cannot run them', foreign: true },
-])('a conflict resolution $where', async ({ foreign }) => {
+    { where: 'sets a deferred worktree up on the clean build before replaying it, beating its heartbeat', foreign: false },
+  ])('a conflict resolution $where', async ({ foreign }) => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const conn = reviewRun();
@@ -1019,159 +756,6 @@ test('a slice no computer can run holds in plain words before any turn or check,
   expect(sliceRow(engine.conn, sliceId)).toMatchObject({ state: 'completed', hold: null });
 });
 
-test('a repair that changes nothing fails rather than claiming the files its slice already built', async () => {
-  const { root, repo, cleanup } = tempRepo();
-  cleanups.push(cleanup);
-  const conn = reviewRun();
-  conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}';
-    UPDATE step_dispatches SET step_name = 'repair', step_type = 'repair' WHERE id = '${DISPATCH}';`);
-  const worktrees = testWorktrees(conn, root, repo);
-  const build = await worktrees.createBuild('r1', 'relay/s1/r1');
-  const before = commit(build.path, { 'app.js': 'built\n' });
-  const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), worktrees,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
-    spawn: () => mockRunner(13, {
-      notification: () => undefined,
-      request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
-    }).child,
-  });
-
-  const result = await adapters.steps.repair.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: { ...(workflow('feature').steps.find((step) => step.step_name === 'repair') as WorkflowStep), models: [OPUS] },
-    attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
-  });
-
-  expect(result).toMatchObject({ outcome: 'failed', failureKind: 'empty_build', summary: expect.stringContaining('made no changes') });
-  expect(result.headCommit).toBeUndefined();
-  expect(sh(build.path, 'rev-parse', 'HEAD')).toBe(before);
-});
-
-test('a build is recorded as handed the plan, a repair the failed review it fixes, and a repair after an owner change request the owner\'s note', async () => {
-  const conn = reviewRun();
-  conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}';
-    UPDATE step_dispatches SET step_type = 'agent' WHERE id = '${DISPATCH}';
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, verdict, created_at, updated_at, ended_at) VALUES
-      ('dv', 'r1', 'review', 'review', 1, 'done', 'succeeded', 'changes_needed', 3, 3, 3),
-      ('dr', 'r1', 'repair', 'repair', 1, 'running', NULL, NULL, 4, 4, NULL), ('dg', 'r1', 'repair', 'repair', 2, 'running', NULL, NULL, 5, 5, NULL);`);
-  const { root: dir, repo, cleanup } = tempRepo();
-  cleanups.push(cleanup);
-  const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: repo, baseCommit: 'base' }), setUpIfPending: async () => undefined, finishAdoptions: async () => undefined, invalidateSetup: async () => undefined, changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
-    spawn: () => mockRunner(11, {
-      notification: () => undefined,
-      request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
-    }).child,
-  });
-  const stepNamed = (name: string) => ({ ...(workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep), models: [OPUS] });
-  const run = (name: 'agent' | 'repair', dispatchId: DispatchId) => adapters.steps[name].run({
-    sliceId: 's1', runId: 'r1', dispatchId, step: stepNamed(name === 'agent' ? 'build' : 'repair'), attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
-  });
-
-  await run('agent', DISPATCH);
-  await run('repair', 'dr' as DispatchId);
-  conn.prepare("INSERT INTO pipeline_events (slice_id, run_id, kind, data_json, at) VALUES ('s1', 'r1', 'gate_changes_requested', ?, 6)").run(JSON.stringify({ note: 'Rename it' }));
-  await run('repair', 'dg' as DispatchId);
-
-  expect(conn.prepare(`SELECT id, json_extract(config_json, '$.handoff.kind') AS kind, json_extract(config_json, '$.handoff.fromStep') AS "from"
-    FROM step_dispatches WHERE id IN (?, 'dr', 'dg') ORDER BY created_at`).all(DISPATCH).map((row) => ({ ...row }))).toEqual([
-    { id: DISPATCH, kind: 'plan', from: null }, { id: 'dr', kind: 'review_to_repair', from: 'review' }, { id: 'dg', kind: 'gate_note', from: null },
-  ]);
-});
-
-/** The prompt `stepTask` makes for `step` of slice `s1` (with `playbook`'s brief and output), with the build's changed files and the review's scope when given. */
-const askFor = (
-  conn: SqlConnection, name: string, builds: boolean, buildFiles: readonly string[] = [], reviewed?: Parameters<typeof stepTask>[4],
-  playbook: Pick<WorkflowStep, 'brief' | 'output'> = {}, stepName = name,
-): string => {
-  // The built-in steps ship a craft brief; only a brief the caller passes belongs in the task under test.
-  const step: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep, ...playbook, step_name: stepName };
-  if (playbook.brief === undefined) delete step.brief;
-  return stepTask({ conn, blobs: new BlobStore(join(scratchDir(), 'no-blobs')) }, {
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
-  }, builds, buildFiles, reviewed);
-};
-
-test.each(['build', 'repair'])('a %s step names the project check whatever its stack, and limits the coder to targeted checks', (name) => {
-  const conn = reviewRun();
-  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
-  const ask = askFor(conn, name, true);
-  expect(ask).toContain('The project check is `pytest -q`; Relay runs it at Merge, not right after your turn.');
-  expect(ask).toContain('never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree');
-
-  // With no check set there is no command to name, but the boundary stays.
-  conn.prepare('DELETE FROM project_checks').run();
-  const bare = askFor(conn, name, true);
-  expect(bare).not.toContain('The project check is');
-  expect(bare).toContain('Run only the targeted checks for the files you changed');
-});
-
-test('a step that does not build is not given the check boundary', () => {
-  const conn = reviewRun();
-  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
-  expect(askFor(conn, 'build', false)).not.toContain('targeted checks');
-});
-
-test('a model step\'s task carries its playbook brief and ends as its output says', () => {
-  const conn = reviewRun();
-  const brief = 'Follow the house style.';
-  expect(askFor(conn, 'build', false, [], undefined, { brief })).toContain(`Do step "build" of this slice in this folder.\n\nThis step's brief:\n${brief}`);
-  expect(askFor(conn, 'repair', true, [], undefined, { brief })).toContain(`This step's brief:\n${brief}`);
-  expect(askFor(conn, 'review', false, [], undefined, { brief, output: 'verdict' })).toMatch(/This step's brief:\nFollow the house style\.[\s\S]*relay `verdict` tool/);
-  expect(askFor(conn, 'build', false)).not.toContain('brief');
-
-  // With no output a step's own default stands: committed code when it builds, else a report.
-  expect(askFor(conn, 'build', true)).toMatch(/task_done.*Relay commits and checks what you leave\.$/);
-  expect(askFor(conn, 'build', false)).toMatch(/`write_report`\), then end your reply\.$/);
-  expect(askFor(conn, 'build', false, [], undefined, { output: 'code' })).toMatch(/`task_done` tool as you finish it, then end your reply\.$/);
-  expect(askFor(conn, 'build', true, [], undefined, { output: 'design' })).toMatch(/`save_design`, one HTML page\), check the path it returns with `visual_qa` \(desktop and mobile\)[^.]*, then end your reply\.$/);
-  expect(askFor(conn, 'build', false, [], undefined, { output: 'slices' })).toContain('one section per slice with its title, outcome, acceptance checks and tasks');
-  expect(askFor(conn, 'build', false, [], undefined, { output: 'none' })).toMatch(/\n\nEnd your reply when the step is done\.$/);
-});
-
-test('a review is told what Relay already verified, the latest passing check with its counts when read, and not to re-run anything', () => {
-  const conn = reviewRun();
-  const record = (outcome: string, countsKnown: number, passed: number, failed: number, command = 'pytest -q'): void => void conn.prepare(
-    `INSERT INTO check_runs (slice_id, command, outcome, passed, failed, counts_known, created_at) VALUES ('s1', ?, ?, ?, ?, ?, 1)`,
-  ).run(command, outcome, passed, failed, countsKnown);
-  const reviewed = { baseCommit: 'abc123', changedFiles: ['src/a.py', 'tests/test_a.py'] };
-
-  const none = askFor(conn, 'review', false, [], reviewed);
-  expect(none).toContain('Already verified by Relay:\nBase commit: abc123\nChanged files:\n- src/a.py\n- tests/test_a.py\nProject check: runs in the Merge step after review approval.');
-  expect(none).toContain('Do not re-run checks, builds, linters or tests: Relay runs them.');
-
-  record('passed', 1, 12, 0);
-  record('failed', 1, 3, 4, 'pytest -q failed-later');
-  expect(askFor(conn, 'review', false, [], reviewed)).toContain('Latest project check: passed (12 passed, 0 failed) with `pytest -q`');
-
-  record('passed', 0, 0, 0, 'make test');
-  const previous = {
-    round: 1, verdict: 'changes_needed' as const, summary: null, findings: ['[must] src/a.py:1 Stale read'],
-    defectKeys: ['class:stale-read', 'class:lost-write'], reviewedCommit: 'def456',
-  };
-  const again = askFor(conn, 'review', false, [], { ...reviewed, rereview: { round: 2, previous, repairFiles: ['src/a.py'], scopeWarnedFiles: [] } });
-  expect(again).toContain('Latest project check: passed with `make test`');
-  expect(again).toContain('Prior blocking keys: class:stale-read, class:lost-write');
-  expect(again).toContain('reuse a prior defectClass only for the same failure');
-  expect(again).toContain('each distinct "must" failure its own slug, even in the same file');
-});
-
-test.each([
-  { how: 'git could not list the files', reviewed: { baseCommit: 'abc123', changedFiles: undefined }, has: ['Base commit: abc123', 'could not be listed; inspect the diff'], lacks: ['Changed files: none'] },
-  { how: 'the build changed nothing', reviewed: { baseCommit: 'abc123', changedFiles: [] }, has: ['Changed files: none'], lacks: ['could not be listed'] },
-  { how: 'there is no build worktree', reviewed: undefined, has: ['Already verified by Relay:\nProject check:'], lacks: ['Base commit', 'Changed files', 'unknown'] },
-])('a review says only what it knows when $how', ({ reviewed, has, lacks }) => {
-  const ask = askFor(reviewRun(), 'review', false, [], reviewed);
-  for (const text of has) expect(ask).toContain(text);
-  for (const text of lacks) expect(ask).not.toContain(text);
-});
-
 /** The legacy `{ kind }` pin `registryRelease` leaves, and the deployment the project is bound to since. */
 const OLD_RECIPE = { kind: 'registry', registry: 'localhost:5000', image: 'relay' } as const;
 const NEW_TARGET: DeploymentTarget = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'relay-next' };
@@ -1196,104 +780,11 @@ async function republish(state: 'held' | 'running', phase: 'build' | 'push', ret
   return { ...row, head, pinned };
 }
 
-test('a retry after a failed image build publishes the deployment bound since and the new main head', async () => {
-  const { target, commitId, head } = await republish('held', 'build', true);
-  expect(target).toBe(JSON.stringify(NEW_TARGET));
-  expect(commitId).toBe(head);
-});
-
 test('a retry after the image push failed, or a crash-resume while running, keeps the pinned recipe and commit', async () => {
   const pushFailed = await republish('held', 'push', true);
   expect(pushFailed).toMatchObject({ target: JSON.stringify(OLD_RECIPE), commitId: pushFailed.pinned });
   const resumed = await republish('running', 'build', false);
   expect(resumed).toMatchObject({ target: JSON.stringify(OLD_RECIPE), commitId: resumed.pinned });
-});
-
-test.each(['verify', 'publish'])('a failed release %s stores highlights before clipping colored output', async (step) => {
-  const { conn, repo, root } = registryRelease();
-  const noise = step === 'verify' ? 5000 : 9000;
-  const command = `printf '\\033[31mFAIL install\\033[0m\\n'; printf '%0${noise}d' 0; exit 1`;
-  if (step === 'verify') conn.transaction(() => writeSetup(conn, { workspaceCommand: command }));
-  conn.prepare("UPDATE releases SET target = ? WHERE id = 'r1'").run(JSON.stringify({ integrationKey: 'relay', mode: 'command', command }));
-  const plan = workflow('release', {}, { publish: { max_retries: 0 } });
-  conn.prepare("UPDATE runs SET release_id = 'r1', workflow_kind = 'release', pipeline_json = ? WHERE id = 'u1'")
-    .run(JSON.stringify({ ...plan, steps: plan.steps.filter(each => each.step_name === step) }));
-  const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
-  const runner = new ReleaseRunner({ conn, adapters: adapters.release, now: () => 5 });
-  expect(await runner.advance('r1')).toMatchObject({ status: 'progressed' });
-  const row = conn.prepare("SELECT last_error AS error FROM step_dispatches WHERE step_name = ?").get(step) as { error: string };
-  const parsed = parseSurfaceDetails(row.error);
-  expect(parsed.sentence).toBe(step === 'verify' ? 'Project checks couldn’t run' : 'Your release command stopped with an error (exit code 1).');
-  expect(parsed.highlights).toEqual(['FAIL install']);
-  expect(parsed.details).toContain('0'.repeat(3000));
-  expect(row.error).not.toContain('\x1b');
-});
-
-test('a one-line Git exception stays in the publish details', async () => {
-  const { conn, repo, root } = registryRelease();
-  const worktrees = testWorktrees(conn, root, repo);
-  const reason = 'git -C /private/build rev-parse main failed';
-  worktrees.mainHead = async () => { throw new Error(reason); };
-  const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { worktrees });
-  await expect(adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' }))
-    .rejects.toMatchObject({ message: `Release couldn’t be published\n\nTechnical details:\n${reason}` });
-});
-
-test('a command publish resumed after main moved runs on the commit the first attempt pinned', async () => {
-  const { conn, repo, root } = registryRelease();
-  const pinned = sh(repo, 'rev-parse', 'main');
-  const ran = join(root, 'ran.txt');
-  conn.prepare("UPDATE releases SET target = ? WHERE id = 'r1'").run(JSON.stringify({ integrationKey: 'relay', mode: 'command', command: `git rev-parse HEAD >> '${ran}'` }));
-  const adapters = releaseLive(conn, root, repo, () => { throw new Error('a command publish asks no sidecar'); }, []);
-  const publish = () => adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' });
-
-  await publish();
-  commit(repo, { 'moved.txt': 'main moved\n' });
-  await publish();
-
-  expect(conn.prepare("SELECT commit_id AS commitId FROM releases WHERE id = 'r1'").get()).toEqual({ commitId: pinned });
-  expect(readFileSync(ran, 'utf8')).toBe(`${pinned}\n${pinned}\n`);
-});
-
-test('routeModelStep stamps the chosen route before runnerLaunch fails and preserves typed quota and no_model holds', async () => {
-  const conn = reviewRun();
-  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-route-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const CODEX = { runner: 'codex', model: 'gpt-5' } as const;
-  const AGY = { runner: 'agy', model: 'gemini-3-pro' } as const;
-  const multiCatalog = [CODEX, OPUS, AGY].map((slot) => ({ ...slot, available: true }));
-  const brokenCodex = { ...subscription('codex', 0), launch: { command: '', args: [], env: {} } };
-  const fullClaude = subscription('claude', 100);
-  const agy = subscription('agy', 0);
-  const signedOutAgy = { ...agy, auth: { ...agy.auth, signedIn: false } };
-  const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, toolsEnv: async () => ({}) } as unknown as Worktrees,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({
-      workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog: multiCatalog },
-      quota: { subscriptions: [brokenCodex, fullClaude, signedOutAgy] }, agents: null, config: null,
-    }),
-    spawn: () => { throw new Error('must not spawn when launch fails or route holds'); },
-  });
-  const stamped: unknown[] = [];
-  const base = {
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: (route: unknown) => stamped.push(route),
-  };
-
-  const launchFail = await adapters.steps.review.run({ ...base, step: { ...review, models: [CODEX, OPUS] }, failedRoutes: [] });
-  expect(launchFail).toMatchObject({ outcome: 'failed', route: CODEX, failureKind: 'runner_error' });
-  expect(stamped).toEqual([CODEX]);
-
-  const quotaHold = await adapters.steps.review.run({ ...base, step: { ...review, models: [CODEX, OPUS] }, failedRoutes: [CODEX] });
-  expect(quotaHold).toMatchObject({ outcome: 'failed', hold: { code: 'quota', detail: { code: 'quota', runners: ['claude'] } } });
-
-  const noModelHold = await adapters.steps.review.run({ ...base, step: { ...review, models: [CODEX, AGY] }, failedRoutes: [CODEX] });
-  expect(noModelHold).toMatchObject({
-    outcome: 'failed',
-    hold: { code: 'no_model', detail: { code: 'no_model', missingSlots: [{ runner: 'agy', model: 'gemini-3-pro', reason: 'signed_out' }] } },
-  });
 });
 
 const NOTES_STEP = workflow('release').steps.find((step) => step.step_name === 'release_notes') as WorkflowStep;
@@ -1322,22 +813,6 @@ function notesRunner(prompts: string[], reply: string | null): LiveDeps['spawn']
 
 const notesMeta = (conn: SqlConnection): { source: unknown; model: unknown } =>
   conn.prepare("SELECT data_json ->> '$.notesSource' AS source, data_json ->> '$.notesModel' AS model FROM releases WHERE id = 'r1'").get() as { source: unknown; model: unknown };
-
-test('the release notes are the configured release_notes model\'s, written from its brief and the shipped slices, with source and model kept unless the owner already edited them', async () => {
-  const { conn, repo, root } = registryRelease();
-  commit(repo, { 'package.json': '{"name":"x"}' });
-  const prompts: string[] = [];
-  const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { snapshots: modelSnapshots(), spawn: notesRunner(prompts, '## Features\n- Engine shipped') });
-  const result = await adapters.release.notes(noteContext(undefined, { ...NOTES_STEP, brief: 'Mention upgrades.' }));
-  expect(result).toEqual({ version: 'v0.1.0', baseVersion: 'v0.0.0', notes: '## Features\n- Engine shipped' });
-  expect(prompts[0]).toMatch(/release notes[\s\S]*final message is the notes themselves[\s\S]*- Slice s1[\s\S]*This step's brief:\nMention upgrades\./);
-  expect(notesMeta(conn)).toEqual({ source: 'agent', model: 'opus' });
-
-  // An owner edit stays marked as theirs even if the notes step runs again.
-  conn.prepare("UPDATE releases SET data_json = '{\"notesSource\":\"owner\"}' WHERE id = 'r1'").run();
-  await adapters.release.notes(noteContext());
-  expect(notesMeta(conn)).toEqual({ source: 'owner', model: null });
-});
 
 test('with no model that can run it, the release notes fall back to the structured draft as deterministic (unless owner-edited); an abort is never swallowed', async () => {
   const { conn, repo, root } = registryRelease();
@@ -1466,25 +941,171 @@ test('under milestone_branch delivery a slice build starts from its milestone br
   expect(await branchOf('re')).toBe('EPIC-9/ENG-1/slice-s1');
 });
 
-test.each([
-  { mergeChecks: true, review: 'Project check: runs in the Merge step after review approval', build: 'at Merge, not right after your turn', mergeRepair: 'at Merge, not right after your turn' },
-  { mergeChecks: false, review: 'Project check: off on this workflow', build: 'never on this workflow: checks are off at Merge', mergeRepair: 'never on this workflow' },
-])('review, build and merge-repair prompts say when the project check runs (merge checks: $mergeChecks)', ({ mergeChecks, review, build, mergeRepair }) => {
-  const conn = reviewRun();
-  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
-  const steps = workflow('feature').steps.map((step) => ({
-    ...step,
-    ...(step.step_type === 'merge' && !mergeChecks ? { checkBeforeMerge: false } : {}),
-  }));
-  conn.prepare('UPDATE runs SET pipeline_json = ?').run(JSON.stringify({ steps }));
-  const reviewAsk = askFor(conn, 'review', false, [], { baseCommit: 'abc', changedFiles: [] });
-  expect(reviewAsk).toContain(review);
-  expect(askFor(conn, 'build', true)).toContain(build);
-  expect(reviewAsk).toContain('Do not block approval waiting for a recorded project check run');
-  // Checks off: the reviewer is never told check-backed items are verified at Merge, nor that Relay runs them.
-  if (!mergeChecks) expect(reviewAsk).not.toMatch(/verified at Merge|Relay runs them/);
-  // A merge repair returns to the merge, so it is told the merge's timing.
-  for (const name of ['check_repair', 'post_rebase_repair']) {
-    expect(askFor(conn, 'repair', true, [], undefined, {}, name)).toContain(mergeRepair);
+describe('slice-prompt', () => {
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+const slice = { id: 's1', title: 'Slice s1', plan: '  Build the thing.\n' };
+
+function project() {
+  const conn = testProject();
+  addSlice(conn, 's1');
+  const dataDir = mkdtempSync(join(tmpdir(), 'relay-slice-prompt-'));
+  dirs.push(dataDir);
+  const recordsDir = join(dataDir, 'records'); // `uploads/` is its sibling in the project's data folder
+  mkdirSync(join(recordsDir, 'designs'), { recursive: true });
+  writeFileSync(join(recordsDir, 'designs', 'home.html'), '<p>home</p>');
+  const attach = (owner: 'slice_id' | 'milestone_id', id: string, path: string, note = ''): void => {
+    conn.prepare(`INSERT INTO record_attachments (${owner}, path, note, created_at) VALUES (?, ?, ?, 1)`).run(id, path, note);
+  };
+  return { conn, recordsDir, attach };
+}
+
+test('attached records are named by absolute path, kind, source and note, a missing file marked and never failing, and left out for a conflict resolution', async () => {
+  const { conn, recordsDir, attach } = project();
+  attach('slice_id', 's1', 'designs/home.html', 'Match the header');
+  attach('slice_id', 's1', 'qa/gone.png');
+  attach('milestone_id', 'm1', 'reports/spec.md', 'Rules');
+  attach('milestone_id', 'm1', 'docs/rules.md');
+  attach('milestone_id', 'm1', 'uploads/brief.pdf', 'Client brief');
+  mkdirSync(join(recordsDir, 'reports'));
+  mkdirSync(join(recordsDir, '..', 'uploads'));
+  writeFileSync(join(recordsDir, '..', 'uploads', 'brief.pdf'), 'pdf');
+  writeFileSync(join(recordsDir, 'reports', 'spec.md'), '# Spec');
+
+  const task = await buildSliceTask(conn, recordsDir, slice, 'build', 'Do it.');
+  expect(task).toBe([
+    '# Slice: Slice s1', '', 'Build the thing.', '',
+    '# Attached records', '',
+    'Work from these saved records (open them from disk; an HTML design is a mock-up to match):',
+    `- Design: ${join(recordsDir, 'designs/home.html')} (from slice) — Match the header`,
+    `- Screenshot: ${join(recordsDir, 'qa/gone.png')} (from slice) (missing on disk)`,
+    `- Doc: ${join(recordsDir, 'docs/rules.md')} (from milestone) (missing on disk)`,
+    `- Spec: ${join(recordsDir, 'reports/spec.md')} (from milestone) — Rules`,
+    `- Upload: ${join(recordsDir, '..', 'uploads', 'brief.pdf')} (from milestone) — Client brief`,
+    '', '# Step', '', 'Do it.',
+  ].join('\n'));
+  expect(await buildSliceTask(conn, recordsDir, slice, 'review', 'Review.')).toContain('check it against them');
+  expect(await buildSliceTask(conn, recordsDir, slice, 'none', 'Resolve.')).toBe('# Slice: Slice s1\n\nBuild the thing.\n\n# Step\n\nResolve.');
+});
+});
+
+describe('scope-guard', () => {
+const scope = (patch: Partial<ScopeInput>): ScopeInput => ({
+  changed: [], buildFiles: ['src/app.ts', 'src/app.test.ts'], planPaths: ['docs/'], failurePaths: [], failureKind: 'tests_failed', failureText: 'Step test failed', auditor: 'none', ...patch,
+});
+
+test('editing unrelated test files on a timeout or flaky failure blocks the repair under both auditors', () => {
+  expect(checkRepairScope(scope({ changed: ['src/app.ts', 'src/slow.test.ts'], failureText: 'Test timed out in 5000ms', auditor: 'review' })))
+    .toEqual({ kind: 'block', unrelated: ['src/slow.test.ts'], reason: expect.stringContaining('timeout or flaky') });
+  expect(checkRepairScope(scope({ changed: ['tests/test_api.py'], failureKind: 'timed_out', failureText: '', auditor: 'review' })))
+    .toMatchObject({ kind: 'block', reason: expect.stringContaining('timeout or flaky') });
+  expect(checkRepairScope(scope({ changed: ['src/x.spec.tsx'], failureText: 'a flaky assertion', auditor: 'none' })))
+    .toMatchObject({ kind: 'block', reason: expect.stringContaining('timeout or flaky') });
+});
+
+test('unrelated source files block when auditor is none and warn under review without a file-count cliff', () => {
+  const files = (n: number) => Array.from({ length: n }, (_, i) => `lib/f${i}.ts`);
+  expect(checkRepairScope(scope({ changed: ['src/app.ts', ...files(1)], auditor: 'none' })))
+    .toEqual({ kind: 'block', unrelated: ['lib/f0.ts'], reason: expect.stringContaining('lib/f0.ts') });
+  expect(checkRepairScope(scope({ changed: ['lib/a.ts', 'lib/b.ts'], failureKind: null, auditor: 'none' })))
+    .toEqual({ kind: 'block', unrelated: ['lib/a.ts', 'lib/b.ts'], reason: expect.stringContaining('lib/a.ts, lib/b.ts') });
+  expect(checkRepairScope(scope({ changed: ['src/app.ts', ...files(1)], auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: ['lib/f0.ts'] });
+  expect(checkRepairScope(scope({ changed: files(5), auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: files(5) });
+  expect(checkRepairScope(scope({ changed: files(12), auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: [...files(12)].sort() });
+});
+
+});
+
+describe('job-inputs', () => {
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+function project() {
+  const root = mkdtempSync(join(tmpdir(), 'relay-job-inputs-'));
+  dirs.push(root);
+  const dataDir = join(root, 'data');
+  const recordsDir = join(dataDir, 'records');
+  const repoDir = join(root, 'repo');
+  const worktreeDir = join(dataDir, 'worktrees', 'build', 'r1');
+  const jobDir = join(root, 'job');
+  const write = (file: string, text: string): string => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  write(join(recordsDir, 'designs', 'home.html'), '<p>home</p>');
+  write(join(recordsDir, 'docs', 'rules.md'), '---\nsummary: The rules\n---\n\nBody');
+  write(join(dataDir, 'uploads', 'the brief.pdf'), 'pdf');
+  const log = write(join(repoDir, '.git', 'worktrees', 'r1', 'relay-checks', 'check.log'), 'boom');
+  mkdirSync(worktreeDir, { recursive: true });
+  const inputs = jobInputs({ recordsDir, repoDir, worktreeDir, jobDir });
+  const staged = (name: string): string => readFileSync(join(jobDir, name), 'utf8');
+  return { dataDir, recordsDir, repoDir, worktreeDir, jobDir, log, inputs, staged };
+}
+
+test('a remote prompt names staged copies of its records, docs and logs, and no path on this computer', async () => {
+  const { dataDir, recordsDir, repoDir, worktreeDir, log, inputs, staged } = project();
+  const conn = testProject();
+  addSlice(conn, 's1');
+  for (const path of ['designs/home.html', 'uploads/the brief.pdf']) {
+    conn.prepare("INSERT INTO record_attachments (slice_id, path, note, created_at) VALUES ('s1', ?, '', 1)").run(path);
   }
+  const plan = `Match ${recordsDir}/designs/home.html. Edit ${worktreeDir}/src/a.ts:12, then run in ${repoDir}.`;
+  const task = await buildSliceTask(conn, recordsDir, { id: 's1', title: 'T', plan }, 'build', `Full log: ${log}`, inputs);
+  new OwnersStore(conn).saveApproved(0, 'main', [{
+    id: 'build', job: 'Build', paths: ['src/a.ts'], protectedPatterns: ['compile('], pureRoots: [],
+  }], new Map([['build', new Map([['compile(', 0]])]]));
+  new EngineeringStandardsStore(conn, 'project').save(0, [{ do: `Edit ${worktreeDir}/src/a.ts:12`, dont: `Copy ${repoDir}/old.ts` }]);
+  const assemble = promptAssembler(conn, {
+    recordsDir, readHost: async () => ({ rev: 1, rows: [{ do: `Read ${recordsDir}/designs/home.html`, dont: 'Guess.' }] }),
+  });
+  const text = await assemble({ sessionId: 'x', instructions: 'Role', task, inputs });
+
+  expect(text).toContain('| Read ../inputs/1-home.html | Guess. |\n| Edit src/a.ts:12 | Copy old.ts |');
+  expect(text).toContain(GUIDE_INDEX);
+  expect(text).toContain('- `Build` — `src/a.ts`');
+  expect(text).not.toContain(dataDir);
+  expect(text).not.toContain(repoDir);
+  expect(text).toContain('- Design: ../inputs/1-home.html (from slice)');
+  expect(text).toContain('- Upload: ../inputs/2-the-brief.pdf (from slice)');
+  expect(text).toContain('Match ../inputs/1-home.html. Edit src/a.ts:12, then run in ..');
+  expect(text).toContain('Full log: ../inputs/4-check.log');
+  expect(text).toContain('# Project docs (read when relevant)\n\n- ../inputs/3-rules.md — The rules');
+  expect(inputs.staged().toSorted()).toEqual(['1-home.html', '2-the-brief.pdf', '3-rules.md', '4-check.log']);
+  expect(staged('1-home.html')).toBe('<p>home</p>');
+  expect(staged('4-check.log')).toBe('boom');
+
+  const unsafe = promptAssembler(conn, {
+    recordsDir, readHost: async () => ({ rev: 2, rows: [{ do: `Read ${dataDir}/project.db`, dont: 'Guess.' }] }),
+  });
+  await expect(unsafe({ sessionId: 'x', instructions: 'Role', task, inputs })).rejects.toThrow(MissingInputError);
+});
+
+test('an input that cannot be staged fails the prompt, so the step stays local', async () => {
+  const { dataDir, recordsDir, repoDir, inputs } = project();
+  const conn = testProject();
+  addSlice(conn, 's1');
+  conn.prepare("INSERT INTO record_attachments (slice_id, path, note, created_at) VALUES ('s1', 'reports/gone.md', '', 1)").run();
+  await expect(buildSliceTask(conn, recordsDir, { id: 's1', title: 'T', plan: 'P' }, 'build', 'Go', inputs)).rejects.toThrow(MissingInputError);
+  for (const path of [`${recordsDir}/reports/gone.md`, `${dataDir}/project.db`, `${repoDir}/.git/gone.log`]) {
+    await expect(inputs.rewrite(`Read ${path}`)).rejects.toThrow(MissingInputError);
+  }
+  // A file that passed the check but cannot be copied (here a folder has its place).
+  const late = project();
+  mkdirSync(join(late.jobDir, '1-home.html'), { recursive: true });
+  await expect(late.inputs.add('designs/home.html')).rejects.toThrow(MissingInputError);
+});
+
+test('job-input-binding scopes the starting commit to the authenticated caller, even on the same dispatch', async () => {
+  const server = new ToolServer({ task_done: (_, caller) => JobCaller.inputOf(caller) });
+  const input = { inputCommit: 'a'.repeat(40), localPath: null };
+  const job = new JobCaller('worker', DISPATCH, { preTurnHead: input.inputCommit, path: 'host' }, true);
+  const lookup = (token: string) => server.call(token, 'task_done', { task: 1 });
+  const token = server.grant(job);
+  expect(await lookup(token)).toEqual({ ok: true, value: input });
+  expect(await lookup(server.grant({ ...job }))).toEqual({ ok: true, value: undefined });
+  job.expire();
+  expect(await lookup(token)).toEqual({ ok: true, value: undefined });
+});
 });

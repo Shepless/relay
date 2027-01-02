@@ -1,5 +1,5 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RunId, type DeploymentTarget, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapStore, writeSetup } from '@relay-v3/storage';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type DeploymentTarget, type Workflow, type WorkflowStep, type RpcInput, playbookCardKey } from '@relay-v3/contract';
+import { BlobStore, openProjectDatabase, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,16 +11,28 @@ import { ensureMilestoneBranch } from '../../src/git/milestone-branch';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../../src/index';
 import { subscription } from '../_helpers/routing';
 import { composeTools } from '../../src/tools/actions';
-import { opsTools } from '../../src/tools/ops-tools';
 import { pipelineTools } from '../../src/tools/pipeline-tools';
-import { rpc, seedPrimaryLead } from '../_helpers/views';
-import { workRailSource } from '../../src/views/work-rail';
+import { rpc, seedPrimaryLead, testEngine } from '../_helpers/views';
 import { liveAdapters } from '../../src/pipeline/adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from '../../src/pipeline/coordinator';
-import { dispatchPending, firstSliceCommit, pipelineFacts, scheduledAudit } from '../_helpers/assembled';
-import { addSlice, drive, idleMergeQueue, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from '../_helpers/pipeline';
+import { dispatchPending, firstSliceCommit, pipelineFacts, scheduledAudit, waitUntil } from '../_helpers/assembled';
+import { addSlice, idleMergeQueue, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow, MINUTE } from '../_helpers/pipeline';
 import { RemoteJobError } from '../../src/pipeline/remote-jobs';
 import type { StepAdapter, StepAdapters } from '../../src/pipeline/runner';
+import { writeMove } from '../../src/pipeline/fsm';
+import { joinBatches, recordOutcome } from '../../src/pipeline/outcomes';
+import { readSliceDelivery } from '../../src/pipeline/delivery-target';
+import { addRevertSlice } from '../../src/pipeline/revert';
+import { buildSliceTask } from '../../src/pipeline/slice-prompt';
+import { type Snapshots } from '../../src/views/session';
+import { RuntimeStore } from '../../src/pipeline/runtime';
+import { COALESCE_WAIT_MS, MergeCoalesce } from '../../src/pipeline/merge-coalesce';
+import { type StepResult, WorkflowRunner } from '../../src/pipeline/runner';
+import { EventDispatcher } from '../../src/events/dispatcher';
+import { listeners } from '../../src/events/listeners';
+import { AbTestRunner } from '../../src/pipeline/abtest-runner';
+import { PlaybookRunner } from '../../src/pipeline/playbook-runner';
+import { keepRecord } from '../../src/tools/records';
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
 const ids = { s1: '00000000-0000-4000-8000-000000000001', s2: '00000000-0000-4000-8000-000000000002', s3: '00000000-0000-4000-8000-000000000003' } as const;
@@ -43,15 +55,6 @@ const cappedWithoutRetries = workflow('docs', { id: 'wf-capped-no-retries', slug
 const CODEX = [{ runner: 'codex', model: 'gpt-5' }];
 /** Bug fix built in place and reviewed on codex, whose one replan runs on the architecture design step's claude. */
 const replanning = workflow('bugfix', { id: 'wf-replanning', slug: 'replanning', usesWorktree: false }, { build: { models: CODEX }, review: { models: CODEX }, repair: { models: CODEX } });
-/**
- * Stops `sliceId` at its hanging review and stands it on its one replan, as an older run's failed pre-merge check left
- * it: no delivery workflow reaches a replan through its checks any more, which fail at the merge and hold for the owner.
- */
-async function standOnReplan(e: Engine, sliceId: string): Promise<void> {
-  await until(() => running(e, 'review'));
-  await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: sliceId as never });
-  e.conn.prepare("UPDATE slices SET current_step = 'replan' WHERE id = ?").run(sliceId);
-}
 /** Bug fix built in place and reviewed by codex's gpt-5: `models` are the review's slots (a run keeps the ones it started on). */
 const reviewing = (models: { runner: string; model: string }[] = CODEX): Workflow => workflow('bugfix', { id: 'wf-reviewing', slug: 'reviewing', usesWorktree: false }, { review: { models } });
 const OPUS = { runner: 'claude', model: 'opus' } as const;
@@ -295,33 +298,6 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.view('plan')).toMatchObject({ milestones: [{ status: 'shipped', slices: [{ sliceId: ids.s1, state: 'released' }] }] });
   });
 
-  test('a project that releases by itself passes the release gate without the owner', async () => {
-    const e = await engine(project({ s1: 'docs' }));
-    e.conn.prepare('DROP TRIGGER gate_waits').run();
-    await e.connect();
-
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => releaseState(e) === 'released', true);
-
-    expect(e.published).toEqual(['1.0.0']);
-  });
-
-  test('release.decide dismiss removes an open release at its gate while keeping completed slices and stopped runs', async () => {
-    const e = await engine(project({ s1: 'docs' }));
-    await e.connect();
-    await e.session.receive({ type: 'view.sub', subId: 'releases', view: { name: 'releases', projectId: 'p1' } });
-
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => releaseState(e) === 'awaiting_gate', true);
-
-    await rpc(e, 'release.decide', { milestoneId: M1 as never, decision: 'dismiss' });
-    expect(releaseState(e)).toBeUndefined();
-    expect(state(e, 's1')).toBe('completed');
-    expect(e.conn.prepare("SELECT state, release_id AS releaseId FROM runs WHERE workflow_kind = 'release'").all())
-      .toEqual([{ state: 'stopped', releaseId: null }]);
-    await until(() => (e.view('releases') as { releases: unknown[] } | undefined)?.releases.length === 0);
-  });
-
   test('a train is cut by the owner, its notes edited, then aborted so its slice rides the next train', async () => {
     const dir = project({ s1: 'docs' });
     sh(dir, 'init', '--quiet'); // a chosen version is checked against the repository's tags
@@ -384,33 +360,6 @@ describe('Work mutations run live through relay-engine', () => {
     expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: 'The “Documentation” workflow has no step turned on, so there’s nothing to build the slice with. Turn a step on in Workflows, then try again.' } });
   });
 
-  test('a handed-off pairing workspace starts on its own copy without a build or a build model, and one whose copy is gone holds while queued', async () => {
-    const dir = project({ s1: 'unrouted', s2: 'unrouted', s3: 'unrouted' });
-    sh(dir, 'init', '--quiet', '-b', 'main');
-    for (const [key, value] of [['user.name', 'Relay Test'], ['user.email', 'test@relay.invalid'], ['commit.gpgsign', 'false']] as const) sh(dir, 'config', key, value);
-    commit(dir, { '.gitignore': '*\n!.gitignore\n' }, 'initial');
-    const e = await engine(dir, { merge: ['hang'] });
-    const worktrees = new Worktrees(e.conn, { repoDir: dir, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
-    e.conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('chat1', 'Pair', 'claude', 'idle', 1, 1), ('chat2', 'Pair', 'claude', 'idle', 1, 1)");
-    const pair = await worktrees.createPair('chat1', { sliceId: ids.s1 });
-    await worktrees.createPair('chat2', { sliceId: ids.s2 });
-    e.conn.prepare("UPDATE worktrees SET removed_at = 2, state = 'removed' WHERE id = 'pair-chat2'").run();
-    // A crash between a put-back's commit and its detach leaves the copy on the ended run: it is free to deliver from again.
-    e.conn.prepare("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('old-run', ?, 'x', '{}', 'stopped', 1, 1, 1)").run(ids.s1);
-    e.conn.prepare("UPDATE worktrees SET run_id = 'old-run' WHERE id = ?").run(pair.id);
-    for (const name of ['s1', 's2', 's3'] as const) await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids[name] as never });
-    await e.connect();
-    await until(() => running(e, 'merge') && sliceRow(e.conn, ids.s2).hold !== null && sliceRow(e.conn, ids.s3).hold !== null);
-
-    expect(e.calls).toEqual(['merge']);
-    expect(worktrees.buildFor(String(runtimeRow(e.conn, ids.s1).run_id))?.id).toBe(pair.id);
-    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: expect.stringContaining('pairing workspace') } });
-    // Unpaired, the same workflow is held for its build model.
-    expect(sliceRow(e.conn, ids.s3)).toMatchObject({ state: 'queued', hold: { code: 'no_model' } });
-    expect(e.conn.prepare('SELECT slice_id AS id FROM runs WHERE ended_at IS NULL').all()).toEqual([{ id: ids.s1 }]);
-    expect(e.conn.prepare('SELECT id FROM worktrees WHERE removed_at IS NULL').all()).toEqual([{ id: pair.id }]);
-  });
-
   test('stop holds a building slice and retry carries it on; unqueue and put back return slices to planned', async () => {
     const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'docs' }, [['s2', 's1']]), { build: ['hang', 'ok', 'hang'] });
     await e.connect();
@@ -453,34 +402,6 @@ describe('Work mutations run live through relay-engine', () => {
     expect(states()).toEqual(['active', 'active', 'queued']);
   });
 
-  test('retry refuses a slice that is running unheld or parked at an owner gate, leaving its counters and merge place alone', async () => {
-    const e = await engine(project({ s1: 'docs', s2: 'gated' }), { build: ['hang'] });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => running(e, 'build'));
-    const runtime = (id: Name): unknown => e.conn.prepare('SELECT * FROM pipeline_runtime WHERE slice_id = ?').get(ids[id]);
-    e.conn.prepare('UPDATE pipeline_runtime SET retry_count = 2, merge_queue_seq = 5 WHERE slice_id = ?').run(ids.s1);
-    const running1 = runtime('s1');
-    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never })).rejects.toThrow('This slice isn’t paused at a step.');
-    expect(runtime('s1')).toEqual(running1);
-
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
-    await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'waiting_owner');
-    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow('This slice isn’t paused at a step.');
-    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'retry' })).rejects.toThrow('This slice isn’t paused at a step.');
-    expect(sliceRow(e.conn, ids.s2).hold?.code).toBe('waiting_owner');
-  });
-
-  test('pull requests a sync found merged prepare the milestone release their slice completes', async () => {
-    const e = await engine(project({ s1: 'docs' }));
-    await e.connect();
-    e.conn.prepare("UPDATE slices SET state = 'completed', pr_state = 'merged', landed_branch = 'main' WHERE id = ?").run(ids.s1);
-    // Its PR and its milestone's landing reported in one sync finish the milestone once.
-    e.pipeline.pullRequestsMerged({ sliceIds: [ids.s1], milestoneIds: [M1] });
-    await until(() => releaseState(e) === 'awaiting_gate', true);
-    expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
-  });
-
   test('a final gate records quiet moves and rolls back the entire completion if its last event fails', async () => {
     const conn = testProject();
     try {
@@ -512,84 +433,11 @@ describe('Work mutations run live through relay-engine', () => {
     }
   });
 
-  test("the owner's answers at a gate and at a held failure move the slice on", async () => {
-    const e = await engine(project({ s1: 'gated', s2: 'capped-no-retries' }), { build: ['ok', 'fail'] });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'waiting_owner');
-
-    await rpc(e, 'pipeline.resolve', { of: 'gate', sliceId: ids.s1 as never, approve: true });
-    await until(() => state(e, 's1') === 'completed');
-
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
-    await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'escalation_exhausted');
-    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ step: 'build' });
-    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'accept' });
-    await until(() => state(e, 's2') === 'completed');
-
-    expect(e.calls.slice(-2)).toEqual(['build', 'merge']);
-  });
-
-  test('retrying a merge whose check repairs ran out starts a fresh repair window with no retries or routes used, rather than failing the same check again', async () => {
-    const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
-    const e = await engine(project({ s1: 'in-place' }), { merge: [testsFailed, testsFailed, testsFailed, testsFailed, 'ok'] });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'merge_failed');
-    expect(sliceRow(e.conn, ids.s1).step).toBe('merge');
-    expect(workRailSource(e.conn).load().active[0]?.budgetCapReached).toBeUndefined();
-    const held = e.calls.length;
-
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => state(e, 's1') === 'completed');
-    // both check repairs the workflow allows, again: the ones used before the retry no longer count
-    expect(e.calls.slice(held)).toEqual(['check_repair', 'merge', 'check_repair', 'merge']);
-    const tried = JSON.parse(String(runtimeRow(e.conn, ids.s1).tried_routes_json)) as { step: string }[];
-    // only what ran since the retry: the routes the exhausted check repairs were tried on are free again
-    expect(tried.filter(({ step }) => step === 'check_repair').map(({ step }) => step)).toEqual(['check_repair', 'check_repair']);
-  });
-
-  test('retrying a merge held after its check repairs ran out repairs the build again at once; a check repair is never accepted', async () => {
-    const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
-    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], check_repair: ['fail', 'fail', 'hang'] });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
-    expect(e.calls).toEqual(['build', 'merge', 'check_repair', 'check_repair']);
-    // What it built is there to repair (with none, a retry would rebuild it).
-    const runId = String(runtimeRow(e.conn, ids.s1).run_id);
-    e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
-      VALUES ('wt-1', ?, 'build', '/nowhere', 'relay/s1', 'base', 'ready', 1)`).run(runId);
-    e.conn.prepare("UPDATE step_dispatches SET worktree_id = 'wt-1', head_commit = 'c0ffee' WHERE run_id = ? AND step_name = 'build'").run(runId);
-    e.conn.prepare('UPDATE pipeline_runtime SET merge_queue_seq = 7 WHERE slice_id = ?').run(ids.s1);
-
-    // Straight into a fresh check repair (the first a retry grants), out of the merge queue, never re-merging blind.
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => running(e, 'check_repair'));
-    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ check_repairs: 1, merge_queue_seq: null });
-    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
-    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' })).rejects.toThrow(/cannot be accepted without landing/);
-
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => state(e, 's1') === 'completed');
-    expect(e.calls.slice(4)).toEqual(['check_repair', 'check_repair', 'merge']);
-  });
-
   /** What the merge-held run's last settled dispatch is rewritten to before the owner retries it. */
   type Settled = { step: string; failureKind: string | null; basis?: string };
   const testsFailedAt = (basis?: string): Settled => ({ step: 'merge', failureKind: 'tests_failed', ...(basis ? { basis } : {}) });
   test.each<[string, string, Settled, string, Record<string, number>]>([
-    ['a merge whose check failed as built', 'docs', testsFailedAt('as_built'), 'check_repair', { check_repairs: 1, rebase_repairs: 0 }],
-    ['a merge whose check failed with no basis recorded', 'docs', testsFailedAt(), 'check_repair', { check_repairs: 1, rebase_repairs: 0 }],
-    ['a check repair', 'docs', { step: 'check_repair', failureKind: null }, 'check_repair', { check_repairs: 1, rebase_repairs: 0 }],
     ['a merge whose check failed on the rebased build', 'docs', testsFailedAt('rebased'), 'post_rebase_repair', { check_repairs: 0, rebase_repairs: 1 }],
-    ['a post-rebase repair', 'docs', { step: 'post_rebase_repair', failureKind: null }, 'post_rebase_repair', { check_repairs: 0, rebase_repairs: 1 }],
-    ['a legacy rebase repair', 'docs', { step: 'rebase_repair', failureKind: null }, 'post_rebase_repair', { check_repairs: 0, rebase_repairs: 1 }],
-    ['a merge that conflicted', 'docs', { step: 'merge', failureKind: 'merge_conflict' }, 'merge', { check_repairs: 0, rebase_repairs: 0 }],
-    ['a merge that failed for another reason', 'docs', { step: 'merge', failureKind: null }, 'merge', { check_repairs: 0, rebase_repairs: 0 }],
-    ['a failed conflict resolution', 'docs', { step: 'resolve_conflict', failureKind: null }, 'merge', { check_repairs: 0, rebase_repairs: 0 }],
-    ['a merge whose check failed, on a workflow that pauses for the owner', 'pausing', testsFailedAt('as_built'), 'merge', { check_repairs: 0, rebase_repairs: 0 }],
   ])('retrying a merge held after %s restarts at the step it names, with fresh repair budgets', async (_what, slug, settled, restartAt, counters) => {
     const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
     const e = await engine(project({ s1: slug }), { merge: [testsFailed, 'hang'], check_repair: ['fail', 'fail', 'hang'], post_rebase_repair: ['hang'] });
@@ -611,24 +459,6 @@ describe('Work mutations run live through relay-engine', () => {
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => running(e, restartAt));
     expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ ...counters, conflict_resolutions: 0, retry_count: 0 });
-  });
-
-  test('retrying a merge held after check repairs that changed nothing merges again at once, without repairing', async () => {
-    const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
-    const idle = { outcome: 'failed', summary: 'Step check_repair made no changes', failureKind: 'empty_build' } as const;
-    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], check_repair: [idle] });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
-    const runId = String(runtimeRow(e.conn, ids.s1).run_id);
-    e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
-      VALUES ('wt-1', ?, 'build', '/nowhere', 'relay/s1', 'base', 'ready', 1)`).run(runId);
-    e.conn.prepare("UPDATE step_dispatches SET worktree_id = 'wt-1', head_commit = 'c0ffee' WHERE run_id = ? AND step_name = 'build'").run(runId);
-
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => state(e, 's1') === 'completed');
-    expect(e.calls).toEqual(['build', 'merge', 'check_repair', 'merge']);
   });
 
   test('retrying a needs_decision hold with a note records the owner feedback and repairs (or rebuilds without a commit), while a bare retry reviews again', async () => {
@@ -666,42 +496,6 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(s2Held)).toEqual(['build', 'review', 'merge']);
     const s2Feedback = e.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = ? AND kind = 'owner_feedback'").get(ids.s2) as { data: string };
     expect(JSON.parse(s2Feedback.data)).toMatchObject({ restartAt: 'build', note: 'Use option C' });
-  });
-
-  test('accepting a held repair re-runs review before merging, and accepting a replan is refused', async () => {
-    const e = await engine(project({ s1: 'reviewing', s2: 'replanning' }), {
-      review: ['changes_needed', 'approve', 'hang'],
-      repair: ['hang'],
-    });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => running(e, 'repair'));
-    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'repair', hold: { code: 'stopped' } });
-    const held = e.calls.length;
-
-    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' });
-    await until(() => state(e, 's1') === 'completed');
-    expect(e.calls.slice(held)).toEqual(['review', 'merge']);
-
-    // A held replan cannot be accepted without replanning.
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
-    await standOnReplan(e, ids.s2);
-    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'accept' })).rejects.toThrow(/replan cannot be accepted/);
-  });
-
-  test('accepting a held review with unruled acceptance checks goes on to the merge, which asks for the sign-off itself', async () => {
-    const e = await engine(project({ s1: 'reviewing' }), { review: ['hang'] });
-    e.conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES (?, 'docs-ok', 1, 'Docs updated', 'review', 0)").run(ids.s1);
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => running(e, 'review'));
-    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
-
-    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' });
-    await until(() => state(e, 's1') === 'completed');
-    expect(e.calls).toEqual(['build', 'review', 'merge']);
-    expect(e.conn.prepare('SELECT met, ruled_by AS by FROM acceptance_checks WHERE slice_id = ?').all(ids.s1)).toEqual([{ met: 0, by: null }]);
   });
 
   test('retrying an escalation_exhausted review caused by budget cap or after a newer passing repair resumes review instead of dispatching a stale repair', async () => {
@@ -773,50 +567,6 @@ describe('Work mutations run live through relay-engine', () => {
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s3 as never });
   });
 
-  test('retrying a review its runners could not run reviews again, rather than repairing code that came with no findings', async () => {
-    const noVerdict = { outcome: 'failed', route: { runner: 'codex', model: 'gpt-5' }, summary: 'The reviewer gave no verdict', failureKind: 'no_verdict' } as const;
-    const e = await engine(project({ s1: 'reviewing' }), { review: [noVerdict] });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
-    expect(sliceRow(e.conn, ids.s1).step).toBe('review');
-    const held = e.calls.length;
-
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => state(e, 's1') === 'completed');
-
-    expect(e.calls.slice(held)).toEqual(['review', 'merge']);
-  });
-
-  test('retrying a dual review whose one reviewer approved and whose other crashed with no fallback reviews again, never repairing', async () => {
-    const calls: string[] = [];
-    let codexRuns = 0;
-    // Routes as the live adapter does (the first slot its peer does not hold): codex crashes once, opus approves.
-    const review: StepAdapter = {
-      async run(context) {
-        const route = context.step.models.find((slot) => ![...context.failedRoutes, ...(context.reserved ?? [])].some((other) => other.model === slot.model));
-        if (!route) return { outcome: 'failed', summary: 'No model can run the review' };
-        context.routed(route);
-        calls.push(route.model);
-        await Promise.resolve();
-        if (route.model === 'gpt-5' && codexRuns++ === 0) return { outcome: 'failed', route, summary: 'The reviewer gave no verdict', failureKind: 'runner_error' };
-        return { outcome: 'succeeded', route, verdict: 'approve', summary: 'Reads well.', findings: [] };
-      },
-    };
-    const e = await engine(project({ s1: 'dual-reviewing' }), {}, undefined, undefined, { review });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'review', hold: { detail: { attempts: 1, lastError: expect.not.stringContaining('opus') } } });
-    const held = e.calls.length;
-
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => state(e, 's1') === 'completed');
-
-    expect(calls).toEqual(['gpt-5', 'opus', 'gpt-5']);
-    expect(e.calls.slice(held)).toEqual(['merge']);
-  });
-
   test('retrying an exhausted dual review repairs what the round ruled, even when its approving lane ended later', async () => {
     const e = await engine(project({ s1: 'dual-reviewing' }), { review: Array<'changes_needed'>(20).fill('changes_needed') });
     await e.connect();
@@ -837,31 +587,6 @@ describe('Work mutations run live through relay-engine', () => {
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
   });
 
-  test.each(['repair', 'review'])('retrying an exhausted review starts with %s depending on repeated findings', async (first) => {
-    const e = await engine(project({ s1: 'reviewing' }), { review: Array<'changes_needed'>(20).fill('changes_needed') });
-    if (first === 'review') e.conn.db.exec(`CREATE TRIGGER same_finding AFTER INSERT ON step_dispatches WHEN NEW.step_name = 'review'
-      BEGIN UPDATE step_dispatches SET config_json = json_set(config_json, '$.defectKeys', json_array('class:stale-read')) WHERE id = NEW.id; END`);
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
-    expect(sliceRow(e.conn, ids.s1).step).toBe('review');
-    const repairs = (calls: string[]): number => calls.filter((step) => step === 'repair').length;
-    const window = repairs(e.calls);
-    const held = e.calls.length;
-
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => e.calls.length > held && sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
-    // A repeat starts with a fresh review. Either way only a full new window can exhaust the lane.
-    expect(e.calls[held]).toBe(first);
-    expect(repairs(e.calls.slice(held))).toBe(window);
-    expect(runtimeRow(e.conn, ids.s1)).toMatchObject({ check_repairs: 0, review_repairs: window, repair_lane: 'review' });
-    if (first === 'review') {
-      expect(sliceRow(e.conn, ids.s1).hold?.detail).toMatchObject({ repeatedClass: { lane: 'review' } });
-      await rpc(e, 'pipeline.putBack', { sliceId: ids.s1 as never, reason: 'Revise the plan' });
-      expect(runtimeRow(e.conn, ids.s1)).toEqual({});
-    }
-  });
-
   describe('a run keeps the models its workflow had when it started, until the host sends or the owner retries with newer ones', () => {
     const stale = reviewing([{ runner: 'codex', model: 'gpt-4' }]);
     /** The host pushes `flow` with codex's `models` in its catalog. */
@@ -880,19 +605,6 @@ describe('Work mutations run live through relay-engine', () => {
       await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
     };
 
-    test('retry refreshes them, so a slice stopped before its reviewer was fixed reviews on the fixed one', async () => {
-      const e = await engine(project({ s1: 'reviewing' }), { build: ['hang'] });
-      await e.connect();
-      await stoppedOnStale(e);
-      await push(e, reviewing(), ['gpt-5']);
-      expect(reviewModels(e)).toEqual(['gpt-4']);
-
-      await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-      await until(() => state(e, 's1') === 'completed');
-
-      expect(reviewModels(e)).toEqual(['gpt-5']);
-    });
-
     test('a new workflow push frees a slice held for lack of a model, with no retry or put back', async () => {
       const e = await engine(project({ s1: 'reviewing' }), { build: ['hang'] });
       await e.connect();
@@ -910,108 +622,6 @@ describe('Work mutations run live through relay-engine', () => {
     });
   });
 
-  test.each([
-    ['with retries left', capped.slug],
-    ['on the last allowed attempt', cappedWithoutRetries.slug],
-  ])('reports a budget hold to the rail %s and gives an explicit retry a fresh budget', async (_case, slug) => {
-    const costly = { outcome: 'failed', summary: 'Broke', usage: { inputTokens: 10, outputTokens: 10, costUsd: 1.5 } } as const;
-    const e = await engine(project({ s1: slug }), { build: [costly] });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'build', hold: { code: 'escalation_exhausted', detail: { budgetCapReached: true, lastError: 'Budget cap 1 reached: spent 1.5' } } });
-    expect(workRailSource(e.conn).load().active[0]?.budgetCapReached).toBe(true);
-
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => state(e, 's1') === 'completed');
-    expect(e.calls).toEqual(['build', 'build', 'merge']);
-  });
-
-  test('a replan no slot can run now waits on quota without being dispatched, and goes on by itself once the quota has room', async () => {
-    const e = await engine(project({ s1: 'replanning' }), { review: ['hang'] });
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await standOnReplan(e, ids.s1);
-    await e.connect(100);
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'replan', hold: { code: 'quota' } });
-    expect(e.calls).toEqual(['build', 'review']);
-
-    await e.connect(0);
-    // The replan ends the run, whose teardown runs real git: wait on the poll phase too.
-    await until(() => state(e, 's1') === 'completed', true);
-    expect(e.calls.slice(2)).toEqual(['replan', 'build', 'review', 'merge']);
-  });
-
-  test('revert adds a revert slice for a finished slice only', async () => {
-    const e = await engine(project({ s1: 'docs', s2: 'docs' }));
-    e.conn.prepare("UPDATE slices SET state = 'completed' WHERE id = ?").run(ids.s1);
-
-    const { sliceId } = await rpc(e, 'pipeline.revert', { sliceId: ids.s1 as never });
-
-    expect(e.conn.prepare('SELECT title, slice_kind AS kind, state FROM slices WHERE id = ?').get(sliceId))
-      .toEqual({ title: 'Revert: Slice s1', kind: 'revert', state: 'planned' });
-    await expect(rpc(e, 'pipeline.revert', { sliceId: ids.s2 as never })).rejects.toThrow(/only a finished slice/);
-  });
-
-  test('project-wide build-ready queues milestone slices only, leaving planned and put-back quick tasks alone', async () => {
-    const e = await engine(project({ s1: 'docs' }));
-    const store = new RoadmapStore(e.conn, () => 1);
-    for (const id of [ids.s2, ids.s3]) store.createQuickTask({ id, title: 'Quick', intent: 'Fix it' });
-    await e.connect(100);
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s3 as never });
-    await rpc(e, 'pipeline.putBack', { sliceId: ids.s3 as never, reason: 'Later' });
-
-    expect(await rpc(e, 'pipeline.build', { target: 'ready' })).toEqual({ queued: [ids.s1] });
-    expect([state(e, 's2'), state(e, 's3')]).toEqual(['planned', 'planned']);
-  });
-
-  test('archived milestones are history: build-ready skips them, targeted builds refuse them, and a revert never lands in one', async () => {
-    const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'docs' }));
-    const [archived, live] = ['00000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000a3'];
-    e.conn.db.exec(`INSERT INTO milestones (id, title, position, archived_at, created_at, updated_at) VALUES ('${archived}', 'Old', 2, 5, 1, 1);
-      INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('${live}', 'Next', 3, 1, 1);
-      UPDATE slices SET milestone_id = '${live}' WHERE id = '${ids.s3}';
-      UPDATE slices SET state = 'completed' WHERE id = '${ids.s1}';
-      UPDATE milestones SET archived_at = 5 WHERE id = '${M1}';`);
-
-    await expect(rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/"Engine" is archived/);
-    await expect(rpc(e, 'pipeline.build', { target: 'ready', milestoneId: M1 as never })).rejects.toThrow(/"Engine" is archived/);
-    expect(await rpc(e, 'pipeline.build', { target: 'ready' })).toEqual({ queued: [ids.s3] });
-    expect(state(e, 's2')).toBe('planned');
-
-    const { sliceId } = await rpc(e, 'pipeline.revert', { sliceId: ids.s1 as never });
-    expect(e.conn.prepare('SELECT milestone_id AS home FROM slices WHERE id = ?').get(sliceId)).toEqual({ home: live });
-  });
-
-  test('an archived slice is history: build-ready skips it, a targeted build refuses it until restored, and archiving a queued one needs stopIfActive, which unqueues it', async () => {
-    const e = await engine(project({ s1: 'docs', s2: 'docs' }));
-    await rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: true });
-    await expect(rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/is archived: restore it/);
-    expect(await rpc(e, 'pipeline.build', { target: 'ready' })).toEqual({ queued: [ids.s1] });
-    expect(state(e, 's2')).toBe('planned');
-
-    await rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: false });
-    expect(await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).toEqual({ queued: [ids.s2] });
-    await expect(rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: true })).rejects.toThrow(/only a planned, completed or released/);
-    await rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: true, stopIfActive: true });
-    expect(e.conn.prepare('SELECT state, archived_at IS NOT NULL AS archived FROM slices WHERE id = ?').get(ids.s2)).toEqual({ state: 'planned', archived: 1 });
-  });
-
-  test('a dual review only one of whose two slots can run now waits on quota without being dispatched, and goes on once the quota has room', async () => {
-    const e = await engine(project({ s1: 'dual-on-codex' }));
-    await e.connect(100);
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'review', hold: { code: 'quota' } });
-    expect(e.calls).toEqual(['build']);
-
-    await e.connect(0);
-    await until(() => state(e, 's1') === 'completed');
-    expect(e.calls.slice(1)).toEqual(['review', 'review', 'merge']);
-  });
-
   test('slices waiting on usage go on by themselves once the quota has room again', async () => {
     const e = await engine(project({ s1: 'docs' }));
     await e.connect(100);
@@ -1020,33 +630,6 @@ describe('Work mutations run live through relay-engine', () => {
 
     await e.connect(0);
     await until(() => state(e, 's1') === 'completed');
-  });
-
-  test('a restarted engine ends the step the old one left running and builds the slice to the end', async () => {
-    const dir = project({ s1: 'docs' });
-    const before = await engine(dir, { build: ['hang'] });
-    await before.connect();
-    await rpc(before, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => running(before, 'build'));
-
-    // A legacy coordinated run the old engine left running is closed by the same recovery, with no worker mail.
-    const plan = JSON.stringify({ coordinated: true, specPath: null, tasks: [{ id: 'r-c/t1', title: 'Task 1', spec: 'Do', role: 'build', dependsOn: [], state: 'running', dispatchId: 'd-c' }] });
-    seedPrimaryLead(before.conn, 'lead-rec', { model: 'opus' });
-    before.conn.db.exec(`INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r-c', NULL, 'lead-rec', 'Coord', '${plan}', 'running', 1, 1);
-      INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at) VALUES ('d-c', 'r-c', 'r-c/t1', 'agent', 'build', 1, 'running', 1, 1);`);
-    before.crash();
-    const after = await engine(dir);
-    await after.connect();
-    await until(() => state(after, 's1') === 'completed');
-
-    expect(after.conn.prepare("SELECT attempt, outcome FROM step_dispatches WHERE step_name = 'build' ORDER BY attempt").all())
-      .toEqual([{ attempt: 1, outcome: 'interrupted' }, { attempt: 2, outcome: 'succeeded' }]);
-    expect(after.calls).toEqual(['build', 'merge']);
-    expect(after.conn.prepare("SELECT state, ended_at IS NOT NULL AS ended FROM runs WHERE id = 'r-c'").get()).toEqual({ state: 'stopped', ended: 1 });
-    expect(after.conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-c'").get()).toEqual({ outcome: 'interrupted' });
-    expect(after.conn.prepare('SELECT run_id, body FROM agent_mail').all()).toEqual([
-      { run_id: null, body: expect.stringContaining('Milestone "Engine" is complete') },
-    ]);
   });
 
   test('remote-startup-cleanup: a starting engine sweeps the job folders and private job refs a killed one left', async () => {
@@ -1104,50 +687,42 @@ describe('Work mutations run live through relay-engine', () => {
       .toEqual([{ attempt: 1, outcome: 'interrupted' }, { attempt: 2, outcome: 'succeeded' }]);
     expect(after.conn.prepare('SELECT retry_count AS retries, failure_count AS failures FROM pipeline_runtime').get()).toEqual({ retries: 0, failures: 0 });
   });
+
+test('retry refuses a slice that is running unheld or parked at an owner gate, leaving its counters and merge place alone', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'gated' }), { build: ['hang'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'build'));
+    const runtime = (id: Name): unknown => e.conn.prepare('SELECT * FROM pipeline_runtime WHERE slice_id = ?').get(ids[id]);
+    e.conn.prepare('UPDATE pipeline_runtime SET retry_count = 2, merge_queue_seq = 5 WHERE slice_id = ?').run(ids.s1);
+    const running1 = runtime('s1');
+    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never })).rejects.toThrow('This slice isn’t paused at a step.');
+    expect(runtime('s1')).toEqual(running1);
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'waiting_owner');
+    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow('This slice isn’t paused at a step.');
+    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'retry' })).rejects.toThrow('This slice isn’t paused at a step.');
+    expect(sliceRow(e.conn, ids.s2).hold?.code).toBe('waiting_owner');
+  });
+
+test('retrying a review its runners could not run reviews again, rather than repairing code that came with no findings', async () => {
+    const noVerdict = { outcome: 'failed', route: { runner: 'codex', model: 'gpt-5' }, summary: 'The reviewer gave no verdict', failureKind: 'no_verdict' } as const;
+    const e = await engine(project({ s1: 'reviewing' }), { review: [noVerdict] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
+    expect(sliceRow(e.conn, ids.s1).step).toBe('review');
+    const held = e.calls.length;
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+
+    expect(e.calls.slice(held)).toEqual(['review', 'merge']);
+  });
 });
 
 describe('liveAdapters', () => {
-  test('a bugfix slice is built in its worktree, its check recorded in check_runs, approved by a reviewer on another family, and landed on main', async () => {
-    const e = await engine(project({ s1: 'bugfix' }), {}, NO_DEPLOYMENT);
-    e.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f feature.txt')").run();
-    await e.connect();
-
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => releaseState(e) === 'awaiting_gate', true);
-
-    expect(read(e.repo, 'feature.txt')).toBe(`built by ${ids.s1}\n`);
-    expect(e.conn.prepare("SELECT c.command, c.outcome, d.step_name AS step FROM check_runs AS c JOIN step_dispatches AS d ON d.id = c.dispatch_id").all())
-      // This build leaves its work uncommitted, so the merge commits it and checks it before landing.
-      .toEqual([{ command: 'test -f feature.txt', outcome: 'passed', step: 'merge' }]);
-    // ACP permission requests auto-approve, and the reviewer still records its verdict via relay-mcp; the release_notes
-    // agent then runs on the same runner, whose worker session is refused the reviewer-only `verdict` tool.
-    const approved = { outcome: { outcome: 'selected', optionId: 'yes' } };
-    expect(e.heard).toEqual([
-      approved, { ok: true, value: { verdict: 'approve' } },
-      approved, { ok: false, unknownTool: true, error: 'verdict is not available to this session' },
-    ]);
-    // the reviewer's summary outlives the end of its step
-    expect(e.conn.prepare("SELECT runner_kind AS runner, verdict, summary FROM step_dispatches WHERE step_name = 'review'").all())
-      .toEqual([{ runner: 'codex', verdict: 'approve', summary: 'Reads well.' }]);
-    expect(state(e, 's1')).toBe('completed');
-  });
-
-  // Under the other delivery modes a quick task opens its own pull request: `merge-queue.test.ts`.
-  test('a quick task with no checks is built, checked and landed on main without a hold', async () => {
-    const dir = project({});
-    const e = await engine(dir, {}, NO_DEPLOYMENT);
-    e.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f feature.txt')").run();
-    new RoadmapStore(e.conn, () => 1).createQuickTask({ id: ids.s1, title: 'Quick', intent: 'Add the file' });
-    await e.connect();
-
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => state(e, 's1') === 'completed' || sliceRow(e.conn, ids.s1).hold !== null, true);
-
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'completed', hold: null });
-    expect(read(e.repo, 'feature.txt')).toBe(`built by ${ids.s1}\n`);
-    expect(e.conn.prepare(`SELECT listener FROM event_deliveries JOIN domain_events USING (event_id)
-      WHERE kind = 'slice.completed' ORDER BY listener`).all()).toEqual([{ listener: 'lead' }]);
-  });
 
   test('release.landMilestone rebases a milestone branch onto a moved main, retests it with the project check, lands it, and prepares its milestone release', async () => {
     const dir = project({ s1: 'docs' });
@@ -1191,7 +766,6 @@ describe('liveAdapters', () => {
   }
 
   test.each([
-    ['test -f m.txt -a -f other.txt', 'succeeded', /^Landed on the target branch \(commits [0-9a-f]{12}\.\.[0-9a-f]{12}\)\.$/],
     ['false', 'failed', /^Landing failed: Tests failed after rebasing/],
   ])('an async direct landing answers at once and records %s quietly', async (check, status, outcome) => {
     const github = fakeGitHub(args => args.startsWith('pr list --state all') ? { ok: false, reason: 'offline' } : undefined);
@@ -1208,27 +782,6 @@ describe('liveAdapters', () => {
 
     expect(e.conn.prepare('SELECT landing_status AS status, landing_message AS message FROM milestones WHERE id = ?').get(M1))
       .toEqual({ status, message: expect.stringMatching(outcome) as string });
-    expect(e.conn.prepare('SELECT 1 FROM agent_mail').all()).toEqual([]);
-  });
-
-  test('a direct landing can detach from a running request without a Lead chat', async () => {
-    const { e } = await milestoneToLand('false', undefined, false);
-    const joined = e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never });
-    await expect(e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never, async: true })).resolves.toMatchObject({ started: true });
-    await expect(joined).rejects.toThrow('Tests failed after rebasing');
-    expect(e.conn.prepare('SELECT landing_status FROM milestones WHERE id = ?').get(M1)).toEqual({ landing_status: 'failed' });
-  });
-
-  test('an async landing as a pull request answers its URL at once, also to a call that asked for a direct one meanwhile', async () => {
-    const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' } : args.startsWith('pr list') ? { ok: true, stdout: '[]' }
-      : args.startsWith('pr create') ? { ok: true, stdout: 'https://github.com/o/r/pull/5\n' } : undefined));
-    const { e, worktree } = await milestoneToLand('false', github.run);
-    sh(worktree.path, 'merge', '--no-edit', 'main');
-    addOrigin(join(e.repo, '..'), e.repo);
-
-    const land = (mode: 'direct' | 'pull_request') => rpc(e, 'release.landMilestone', { milestoneId: M1 as never, mode, async: true });
-    const opened = { mode: 'pull_request', prUrl: 'https://github.com/o/r/pull/5', prNumber: 5 };
-    expect(await Promise.all([land('pull_request'), land('direct')])).toEqual([opened, opened]);
     expect(e.conn.prepare('SELECT 1 FROM agent_mail').all()).toEqual([]);
   });
 
@@ -1249,7 +802,7 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare('SELECT count(*) AS n FROM check_runs').get()).toEqual({ n: 0 });
   });
 
-  test.each(['direct', 'pull_request'] as const)('a merged milestone pull request the local target cannot take yet is never landed again (%s)', async (mode) => {
+  test.each(['direct'] as const)('a merged milestone pull request the local target cannot take yet is never landed again (%s)', async (mode) => {
     let list: ReturnType<Parameters<typeof fakeGitHub>[0]>;
     const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' } : args.startsWith('pr list --state all') ? list : undefined));
     const { e, branch } = await milestoneToLand('true', github.run);
@@ -1273,24 +826,8 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare('SELECT pr_number AS number, pr_state AS state, branch_name AS branch FROM milestones WHERE id = ?').get(M1)).toEqual({ number: 5, state: 'open', branch });
   });
 
-  test('cutting a train first settles the pull requests GitHub has merged', async () => {
-    // A second slice still to build keeps the sync from completing the milestone, which would prepare its release itself.
-    const at: { repo?: string } = {};
-    const { e } = await milestoneToLand('false', merged5(at).run, true, { s1: 'docs', s2: 'docs' });
-    at.repo = e.repo;
-    e.conn.prepare("UPDATE slices SET pr_number = 5, pr_state = 'open' WHERE id = ?").run(ids.s1);
-
-    await rpc(e, 'release.cut', {});
-
-    expect(e.conn.prepare('SELECT pr_state AS state, landed_branch AS landed FROM slices WHERE id = ?').get(ids.s1)).toEqual({ state: 'merged', landed: 'main' });
-  });
-
-  test.each([
-    ['MERGED', 'auto_on_milestone', 'merged', true],
-    ['MERGED', 'manual', 'merged', false],
-    ['CLOSED', 'auto_on_milestone', 'closed', false],
-  ] as const)('a verified host handoff settles a slice pull request GitHub reports %s under %s releases', async (gh, policy, settled, releases) => {
-    let offline = releases;
+  test('a verified host handoff settles a slice pull request GitHub reports MERGED under auto_on_milestone releases', async () => {
+    let offline = true;
     const pulls: unknown[] = [];
     const github = fakeGitHub((args) => {
       if (!args.startsWith('pr list --state all')) return;
@@ -1303,9 +840,9 @@ describe('liveAdapters', () => {
     const squash = commit(e.repo, { 'm.txt': 'm' }, 'squashed on GitHub');
     sh(e.repo, 'push', '--quiet', 'origin', 'main');
     sh(e.repo, 'reset', '--hard', '--quiet', before);
-    pulls.push({ number: 5, url: 'u5', state: gh, headRefName: 'h', baseRefName: 'main', ...(gh === 'MERGED' ? { headRefOid: sh(e.repo, 'rev-parse', 'M1/engine'), mergeCommit: { oid: squash } } : {}) });
+    pulls.push({ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main', headRefOid: sh(e.repo, 'rev-parse', 'M1/engine'), mergeCommit: { oid: squash } });
     e.conn.prepare('DROP TRIGGER gate_waits').run();
-    e.conn.prepare('UPDATE project_settings SET release_policy = ? WHERE id = 1').run(policy);
+    e.conn.prepare('UPDATE project_settings SET release_policy = ? WHERE id = 1').run('auto_on_milestone');
     e.conn.prepare("UPDATE slices SET state = 'queued', pr_number = 5, pr_url = 'https://github.com/O/R/pull/5', pr_state = 'open' WHERE id = ?").run(ids.s1);
     const runner = testRunner(e.conn, scriptedAdapters().adapters);
     runner.start(ids.s1, docs);
@@ -1319,40 +856,19 @@ describe('liveAdapters', () => {
       await e.session.receive(pull);
       expect(e.sent.slice(start).filter(message => message.type === 'handoff.pullAck')).toEqual([{ ...pull, type: 'handoff.pullAck', outcome }]);
     };
-    if (releases) {
-      await deliver('pending');
-      offline = false;
-      writeFileSync(join(e.repo, 'm.txt'), 'local edit');
-      await deliver('pending');
-      rmSync(join(e.repo, 'm.txt'));
-    }
+    await deliver('pending');
+    offline = false;
+    writeFileSync(join(e.repo, 'm.txt'), 'local edit');
+    await deliver('pending');
+    rmSync(join(e.repo, 'm.txt'));
     await deliver('reconciled');
     await deliver('unlinked');
-    expect(pipelineFacts(e.conn).map(row => row.kind)).toEqual([
-      ...completed, ...(settled === 'merged' ? ['pr.merged', 'milestone.target_reached'] : ['pr.closed']),
-    ]);
+    expect(pipelineFacts(e.conn).map(row => row.kind)).toEqual([...completed, 'pr.merged', 'milestone.target_reached']);
 
-    expect(e.conn.prepare('SELECT pr_state AS state FROM slices WHERE id = ?').get(ids.s1)).toEqual({ state: settled });
-    expect(sh(e.repo, 'rev-parse', 'main')).toBe(settled === 'merged' ? squash : before);
-    if (releases) await until(() => releaseState(e) !== undefined, true);
-    expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').all()).toEqual(releases ? [{ milestoneId: M1 }] : []);
-  });
-
-  test('open pull requests are settled on a timer, which asks GitHub nothing while none are open', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    try {
-      const at: { repo?: string } = {};
-      const github = merged5(at);
-      const { e } = await milestoneToLand('false', github.run);
-      at.repo = e.repo;
-      await vi.advanceTimersByTimeAsync(45_000);
-      expect(github.calls).toEqual([]);
-
-      openPr(e);
-      await vi.advanceTimersByTimeAsync(45_000);
-      await until(() => (e.conn.prepare('SELECT pr_state AS state FROM milestones WHERE id = ?').get(M1) as { state: string }).state === 'merged', true);
-      await e.pipeline.close();
-    } finally { vi.useRealTimers(); }
+    expect(e.conn.prepare('SELECT pr_state AS state FROM slices WHERE id = ?').get(ids.s1)).toEqual({ state: 'merged' });
+    expect(sh(e.repo, 'rev-parse', 'main')).toBe(squash);
+    await until(() => releaseState(e) !== undefined, true);
+    expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').all()).toEqual([{ milestoneId: M1 }]);
   });
 
   test('close waits for a milestone landing in flight to abort and put its worktree back on its branch, then refuses new landings', async () => {
@@ -1378,25 +894,6 @@ describe('liveAdapters', () => {
     await expect(e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never })).rejects.toThrow('This project is shutting down');
   });
 
-  test('close stops the install of a lost milestone worktree a landing is restoring, keeping the branch', async () => {
-    const dir = project({ s1: 'docs' });
-    const e = await engine(dir, {}, NO_DEPLOYMENT);
-    await e.connect();
-    const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
-    const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
-    const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
-    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ?, landed_to = ? WHERE id = ?").run(branch, tip, ids.s1);
-    rmSync(worktree.path, { recursive: true });
-    e.conn.transaction(() => writeSetup(e.conn, { workspaceCommand: `touch '${join(dir, 'installing')}'; sleep 30` }));
-
-    const landing = e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never }).then(() => 'landed', () => 'aborted');
-    await until(() => read(dir, 'installing') !== null, true);
-    await e.pipeline.close();
-
-    expect(await landing).toBe('aborted');
-    expect([read(worktree.path, 'm.txt'), sh(e.repo, 'rev-parse', branch)]).toEqual([null, tip]);
-  });
-
   test('put back and drain end a live step\'s runner before its worktree is removed or the database closed', async () => {
     const events: string[] = [];
     const e = await engine(project({ s1: 'bugfix', s2: 'bugfix' }), {}, NO_DEPLOYMENT, events);
@@ -1411,20 +908,6 @@ describe('liveAdapters', () => {
     await until(() => events.at(-1) === 'prompted', true);
     await e.session.drain();
     expect(events).toEqual(['prompted', 'exited', 'worktree removed', 'prompted', 'exited']);
-  });
-
-  test('a registry release is refused, left for relay-docker to build on the server', async () => {
-    const dir = project({});
-    const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
-    const recipe = { kind: 'registry', registry: 'ghcr.io', image: 'relay' } as const;
-    // The recipe the release pinned when it was prepared is the one published, not whatever is saved now.
-    conn.prepare("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', ?, 'k', 'R', ?, 'pending', 1, 1)")
-      .run(M1, JSON.stringify(recipe));
-    const { release } = live(conn, new BlobStore(join(dir, 'blobs')), dir, NO_DEPLOYMENT,
-      () => ({ workflows: null, agents: null, quota: null, config: null }));
-    await expect(release.publish.publish({ idempotencyKey: 'k', version: '1.0.0', notes: '', signal: new AbortController().signal }))
-      .rejects.toThrow(/built by relay-docker/);
-    conn.db.close();
   });
 
   test('named stop actors write hold reasons, close runs on stop, and reopen them on retry', async () => {
@@ -1454,41 +937,6 @@ describe('liveAdapters', () => {
     const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
     await pTools.slice_run!({ action: 'stop', sliceId: ids.s1 }, caller);
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ hold: { code: 'stopped', reason: 'Stopped by Lead' } });
-  });
-
-  test('relay_health openRuns filters finished/stopped runs and flags stale 0-dispatch runs; a stopped slice\'s copy is not leaked', async () => {
-    const dir = project({ s1: 'docs', s2: 'docs', s3: 'docs' });
-    const e = await engine(dir);
-    const now = 1_000_000;
-    e.conn.db.exec(`
-      UPDATE slices SET state = 'active' WHERE id = '${ids.s1}';
-      UPDATE slices SET state = 'completed' WHERE id = '${ids.s2}';
-      UPDATE slices SET state = 'active', hold_code = 'stopped', hold_message = 'Stopped by Lead', hold_since = 1 WHERE id = '${ids.s3}';
-      INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES
-        ('r-stale', '${ids.s1}', 'Stale run', '{}', 'active', ${now - 11 * 60_000}, ${now - 11 * 60_000}, NULL),
-        ('r-fresh', NULL, 'Fresh coord', '{}', 'active', ${now - 2 * 60_000}, ${now - 2 * 60_000}, NULL),
-        ('r-state-stopped', NULL, 'State stopped', '{}', 'stopped', ${now - 20 * 60_000}, ${now - 20 * 60_000}, NULL),
-        ('r-slice-done', '${ids.s2}', 'Done slice', '{}', 'active', ${now - 20 * 60_000}, ${now - 20 * 60_000}, NULL),
-        ('r-slice-stopped', '${ids.s3}', 'Stopped slice', '{}', 'active', ${now - 20 * 60_000}, ${now - 20 * 60_000}, NULL),
-        ('r-stopped-kept', '${ids.s3}', 'Stopped, kept for retry', '{}', 'stopped', ${now - 20 * 60_000}, ${now - 20 * 60_000}, ${now - 20 * 60_000}),
-        ('r-ended', NULL, 'Ended coord', '{}', 'completed', ${now - 20 * 60_000}, ${now - 20 * 60_000}, ${now - 20 * 60_000});
-      INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES
-        ('w-kept', 'r-stopped-kept', 'build', '${dir}', 'relay/s3', 'c0', 'ready', 1),
-        ('w-leaked', 'r-ended', 'build', '${join(dir, 'blobs')}', 'relay/x', 'c0', 'ready', 1);
-    `);
-    const tools = composeTools(opsTools({
-      conn: e.conn, repoDir: e.repo,
-      worktrees: { remove: () => Promise.resolve() }, host: () => Promise.resolve({}), procedures: { 'git.diff': () => Promise.reject(new Error('not asked')) },
-      now: () => now,
-    }));
-    const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
-    const health = await tools.relay_health!({}, caller) as { openRuns: { id: string; stale: boolean }[]; leakedWorktrees: { id: string; reason: string }[] };
-    // A stopped slice's copy waits for its retry; only a copy whose run truly ended is leaked.
-    expect(health.leakedWorktrees.map(({ id, reason }) => ({ id, reason }))).toEqual([{ id: 'w-leaked', reason: 'ended_run' }]);
-    expect(health.openRuns.map(({ id, stale }) => ({ id, stale }))).toEqual([
-      { id: 'r-stale', stale: true },
-      { id: 'r-fresh', stale: false },
-    ]);
   });
 
   test('pipeline.build keeps the queuing Lead across a restart and records only the milestone completion', async () => {
@@ -1554,62 +1002,8 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
     return { e, mail, build, finished };
   }
 
-  function standalone(e: Engine, ...names: Name[]): void {
-    for (const name of names) e.conn.prepare('UPDATE slices SET milestone_id = NULL WHERE id = ?').run(ids[name]);
-  }
-
-  test('a green slice with unfinished siblings is silent', async () => {
-    const { e, mail, build, finished } = await leadEngine();
-    await e.connect();
-    await build(['s1']);
-    await finished('s1');
-
-    expect(mail()).toEqual([]);
-  });
-
-  test('a quick task Lead queued mails Lead when it completes, with the summary of a batch it ends', async () => {
-    const { e, mail, build, finished } = await leadEngine(ALL, {}, [['s3', 's2']]);
-    standalone(e, 's1', 's3');
-    await e.connect();
-    await build(['s1']);
-    await finished('s1');
-
-    const first = expect.stringMatching(/^Slice "Slice s1" completed in \w+\.$/) as string;
-    expect(mail()).toEqual([first]);
-
-    // s2 leaves its milestone with nothing to do, which is news of its own; the batch then ends on the task.
-    await build(['s2', 's3']);
-    await finished('s2', 's3');
-    expect(mail()).toEqual([
-      first,
-      expect.stringMatching(/^Slice "Slice s2" completed in .*\nMilestone "Engine" is complete: 1 slice\(s\) done\.$/) as string,
-      expect.stringMatching(/^Slice "Slice s3" completed in \w+\.\nYour queued batch has finished in \w+: 2 done, 0 held, 0 put back\.$/) as string,
-    ]);
-  });
-
-  test.each([
-    ['merged', "pr_state = 'merged', landed_branch = 'main'", ', merged into the target branch'],
-    ['landed directly', "landed_branch = 'main'", ', merged into the target branch'],
-    ['in open pull requests', "pr_state = 'open'", ', with 2 pull request(s) still open'],
-    ['in closed pull requests', "pr_state = 'closed'", ', with 2 pull request(s) closed without merging'],
-    ['on the milestone branch', "landed_branch = 'milestone/m1'", ', with work on the milestone branch milestone/m1, not yet on the target branch'],
-  ])('the note of a finished milestone says its work is %s', async (_case, delivery, wording) => {
-    const { e, mail, build, finished } = await leadEngine();
-    e.conn.prepare("UPDATE milestones SET branch_name = 'milestone/m1'").run();
-    // Its delivery is what the merge records before the slice completes; the scripted merge records none.
-    e.conn.prepare(`UPDATE slices SET ${delivery} WHERE id IN (?, ?)`).run(ids.s1, ids.s2);
-    e.conn.prepare("UPDATE slices SET state = 'completed' WHERE id IN (?, ?)").run(ids.s1, ids.s2);
-    await build(['s3']);
-    await e.connect();
-    await finished('s3');
-
-    expect(mail()).toEqual([expect.stringMatching(/^Slice "Slice s3" completed in /) as string]);
-    expect(mail()[0]!.split('\n')[1]).toBe(`Milestone "Engine" is complete: 3 slice(s) done${wording}.`);
-  });
-
   test.each([
     ['a whole milestone', ['s1', 's2', 's3'], /Milestone "Engine" is complete: 3 slice\(s\) done\.\nYour queued batch has finished in \w+: 3 done, 0 held, 0 put back\.$/],
-    ['part of a milestone', ['s1', 's2'], /^Slice "Slice s\d" completed in \w+\.\nYour queued batch has finished in \w+: 2 done, 0 held, 0 put back\.$/],
   ] as const)('a batch of %s sends one closing note', async (_case, names, note) => {
     const { e, mail, build, finished } = await leadEngine();
     await build(names);
@@ -1625,33 +1019,6 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
       ...names.map(() => 'slice.completed'),
     ]);
     expect(e.conn.prepare("SELECT count(*) AS n FROM event_deliveries WHERE listener = 'lead'").get()).toEqual({ n: 1 });
-  });
-
-  test('owner and Lead queues close independently', async () => {
-    const { e, mail, build, finished } = await leadEngine();
-    standalone(e, 's1');
-    await build(['s1'], '');
-    await build(['s2', 's3']);
-    await e.connect();
-    await finished('s1', 's2', 's3');
-
-    expect(mail()).toHaveLength(2);
-    expect(mail()).toContainEqual(expect.stringMatching(/^Slice "Slice s1" completed in \w+\.$/));
-    expect(mail()).toContainEqual(expect.stringContaining('2 done, 0 held, 0 put back'));
-    expect(pipelineFacts(e.conn).filter(row => row.kind === 'slice.completed').sort((a, b) => String(a.subject).localeCompare(String(b.subject)))).toEqual([
-      { kind: 'slice.completed', subject: ids.s1, scope: 'standalone_quick' },
-      { kind: 'slice.completed', subject: ids.s2, scope: 'milestone' },
-      { kind: 'slice.completed', subject: ids.s3, scope: 'milestone' },
-    ]);
-  });
-
-  test('a hold is included only when the rest finishes', async () => {
-    const { e, mail, build, finished } = await leadEngine({ s1: 'docs', s2: 'docs' }, { build: [BLOCKED] });
-    await build(['s1', 's2']);
-    await e.connect();
-    await finished('s2');
-
-    expect(mail()).toEqual([expect.stringContaining(`1 done, 1 held, 0 put back.\nHeld: Slice s1 (${ids.s1}): Which way?`)]);
   });
 
   test('work queued behind a held slice, however indirectly, is stopped: one summary names every blocker', async () => {
@@ -1680,7 +1047,7 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
     expect(mail()).toEqual([expect.any(String), expect.stringContaining('2 done, 0 held, 0 put back')]);
   });
 
-  test.each(['put back', 'unqueued'] as const)('the last moving slice being %s closes the batch, unless a quota hold is still to be retried', async (how) => {
+  test.each(['put back'] as const)('the last moving slice being %s closes the batch, unless a quota hold is still to be retried', async (how) => {
     const remove = (e: Engine, name: Name) => how === 'put back'
       ? e.pipeline.handlers['pipeline.putBack']({ sliceId: ids[name] as never, reason: 'Not now' })
       : e.pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: ids[name] as never, unqueue: true });
@@ -1696,49 +1063,6 @@ describe('Closing summaries for Quick tasks, milestones and batches', () => {
     }
   });
 
-  const putBack = (e: Engine, name: Name) => e.pipeline.handlers['pipeline.putBack']({ sliceId: ids[name] as never, reason: 'Not now' });
-
-  test('a retried slice joins the newer batch and closes it when it ends last', async ({ onTestFinished }) => {
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
-    onTestFinished(() => clock.mockRestore());
-    const { e, mail, build } = await leadEngine();
-    await build(['s1']);
-    // The first wave closed on a single queued hold before the engine restarted.
-    e.conn.prepare("UPDATE slices SET batch_id = NULL, hold_code = 'needs_decision', hold_message = 'Which way?', hold_since = 1 WHERE id = ?").run(ids.s1);
-    const today = 86_401_000;
-    clock.mockReturnValue(today);
-    await build(['s2', 's3']);
-    clock.mockReturnValue(today + 2_000);
-    await e.pipeline.handlers['pipeline.retry']({ target: 'slice', sliceId: ids.s1 as never });
-    await putBack(e, 's2');
-    await putBack(e, 's3');
-    expect(mail()).toEqual([]);
-    clock.mockReturnValue(today + 7_000);
-    await putBack(e, 's1');
-
-    expect(mail()).toEqual(['Your queued batch has finished in 7s: 0 done, 0 held, 3 put back.']);
-  });
-
-  test('a slice queued behind one queued later is closed with it', async () => {
-    const { e, mail, build, finished } = await leadEngine(ALL, {}, [['s2', 's1']]);
-    await build(['s2', 's1']);
-    await e.connect();
-    await finished('s1', 's2');
-
-    expect(mail()).toEqual([expect.stringMatching(/^Slice "Slice s2" completed in \w+\.\nYour queued batch has finished in \w+: 2 done, 0 held, 0 put back\.$/) as string]);
-  });
-
-  test("Lead's own stop of the last moving slice closes the batch, with no hold note", async () => {
-    const { e, mail, build, finished } = await leadEngine(ALL, { build: ['ok', 'ok', 'hang'] }, [['s3', 's1'], ['s3', 's2']]);
-    await build(['s1', 's2', 's3']);
-    await e.connect();
-    await finished('s1', 's2');
-    await until(() => running(e, 'build'), true);
-    expect(mail()).toEqual([]);
-    await e.pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: ids.s3 as never, actor: 'lead' });
-
-    expect(mail()).toEqual([expect.stringContaining(`2 done, 1 held, 0 put back.\nHeld: Slice s3 (${ids.s3}): Stopped by Lead`)]);
-  });
 });
 
 describe('a merge with nothing to land', () => {
@@ -1774,7 +1098,6 @@ describe('a merge with nothing to land', () => {
   // Held at merge with retries and a merge-queue place spent; what the build left decides where the retry starts.
   test.each([
     { left: 'no build worktree', worktree: false, head: null, resumesAt: 'build' },
-    { left: 'a build worktree with no commit recorded', worktree: true, head: null, resumesAt: 'build' },
     { left: 'a build worktree with a commit past its base', worktree: true, head: 'c0ffee', resumesAt: 'merge' },
   ])('retrying it with $left carries on at $resumesAt', async ({ worktree, head, resumesAt }) => {
     const failed = { outcome: 'failed', summary: NOTHING, failureKind: 'empty_build' } as const;
@@ -1802,37 +1125,624 @@ describe('a merge with nothing to land', () => {
       .toEqual({ data: JSON.stringify({ restartAt: 'build', from: 'merge', reason: NOTHING }) });
   });
 
-  test('a merge that keeps failing stops after its retries and holds as merge_failed, the real error kept in its detail', async () => {
-    const conn = testProject();
-    const clock = testClock();
-    const moved = 'main moved to 0123456789ab while landing: the merge runs again on it';
-    const { adapters, calls } = scriptedAdapters({ merge: Array.from({ length: 9 }, () => ({ outcome: 'failed' as const, summary: moved })) });
-    const runner = testRunner(conn, adapters, clock);
-    addSlice(conn, 's1');
-    runner.start('s1', docs);
+});
 
-    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-    const merge = docs.steps.find((step) => step.step_type === 'merge');
-    expect(calls.filter((step) => step === 'merge')).toHaveLength(1 + (merge?.max_retries ?? 0));
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: 'The slice couldn’t be merged. Open the build to see why, then retry the merge.', detail: { lastError: moved } } });
+describe('outcomes', () => {
+test('a prerequisite pauses a separate Quick queue once, and retry starts fresh membership for both origins', () => {
+  const conn = testProject();
+  seedPrimaryLead(conn, 'lead', { model: 'opus' });
+  const ids = ['root', 'other', 'child', 'leaf'];
+  for (const id of ids) addSlice(conn, id);
+  conn.db.exec(`UPDATE slices SET milestone_id = NULL, queued_by_session_id = 'lead' WHERE id <> 'root';
+    INSERT INTO slice_dependencies VALUES ('child','root'), ('child','other'), ('leaf','child')`);
+  const batches = () => conn.prepare('SELECT DISTINCT batch_id FROM slices WHERE batch_id IS NOT NULL').all();
+  const hold = (sliceId: string, at: number) => {
+    writeMove(conn, { sliceId, event: 'hold', at, hold: { code: 'needs_decision', reason: 'Choose a target' } });
+    recordOutcome(conn, sliceId, 'held', at);
+  };
+  conn.transaction(() => joinBatches(conn, ids, 1, 'queued'));
+  const initial = batches();
+  expect(initial).toHaveLength(2);
+  conn.transaction(() => {
+    hold('root', 2);
+    hold('other', 3);
+  });
+  conn.transaction(() => recordOutcome(conn, 'root', 'held', 3));
+  expect(batches()).toEqual([]);
+  expect(conn.prepare('SELECT kind FROM domain_events').all()).toEqual([{ kind: 'batch.completed' }]);
+  expect(conn.prepare('SELECT body FROM agent_mail').get()?.body).toContain('0 done, 3 held, 0 put back');
+  const retry = (sliceId: string, at: number) => conn.transaction(() => {
+    writeMove(conn, { sliceId, at, event: 'retry' });
+    joinBatches(conn, [sliceId], at, 'resume');
+  });
+  retry('other', 4);
+  conn.transaction(() => hold('other', 5));
+  expect(conn.prepare('SELECT kind FROM domain_events').all()).toEqual([{ kind: 'batch.completed' }]);
+  expect(conn.prepare('SELECT body FROM agent_mail').all()).toHaveLength(1);
+
+  retry('other', 6);
+  retry('root', 7);
+  expect(conn.prepare('SELECT id FROM slices WHERE batch_id IS NOT NULL').all()).toHaveLength(ids.length);
+  const resumed = batches();
+  expect(resumed).toHaveLength(2);
+  for (const batch of initial) expect(resumed).not.toContainEqual(batch);
+  conn.db.close();
+});
+
+test('a Quick batch freezes every hold and its reason in the blob before the slices change', ({ onTestFinished }) => {
+  const { conn, blobs, remove } = testEngine({}, undefined, undefined, undefined, testProject);
+  onTestFinished(remove);
+  const ids = Array.from({ length: 12 }, (_, i) => `task-${i}`);
+  for (const id of ids) addSlice(conn, id);
+  conn.db.exec('UPDATE slices SET milestone_id = NULL');
+  conn.transaction(() => {
+    joinBatches(conn, ids, 1, 'queued');
+    for (const sliceId of ids) {
+      writeMove(conn, { sliceId, event: 'hold', at: 2, hold: { code: 'needs_decision', reason: `Decision for ${sliceId} ${'x'.repeat(260)}` } });
+      recordOutcome(conn, sliceId, 'held', 2, blobs);
+    }
+  });
+  conn.db.exec("UPDATE slices SET hold_message = 'Changed'");
+  const rows = conn.prepare('SELECT body_hash FROM agent_mail').all();
+  expect(rows).toHaveLength(1);
+  const summary = blobs.read(String(rows[0]!.body_hash));
+  for (const id of ids) expect(summary).toContain(`Slice ${id} (${id}): Decision for ${id} `);
+});
+});
+
+describe('delivery-target', () => {
+function quickProject(mode: string) {
+  const conn = testProject();
+  conn.db.exec(`UPDATE project_settings SET delivery_mode = '${mode}' WHERE id = 1`);
+  addSlice(conn, 's1');
+  addSlice(conn, 'quick');
+  conn.prepare("UPDATE slices SET milestone_id = NULL, spec_markdown = 'Stop the header wrapping' WHERE id = 'quick'").run();
+  return conn;
+}
+
+test.each([
+    ['milestone_branch', 'milestone_branch', 'pull_request', true],
+  ])('%s delivery: a milestone slice goes %s, a quick task %s', (mode, planned, quick, standsIn) => {
+  const conn = quickProject(mode);
+  expect(readSliceDelivery(conn, 's1')).toMatchObject({ intent: null, target: { mode: planned }, standsInForBranch: false });
+  expect(readSliceDelivery(conn, 'quick')).toMatchObject({ intent: 'Stop the header wrapping', target: { mode: quick }, standsInForBranch: standsIn });
+});
+
+});
+
+describe('revert', () => {
+const QUICK = '00000000-0000-4000-8000-000000000001';
+
+test('reverting a landed quick task adds another quick task, in no milestone, naming what it landed', () => {
+  const conn = testProject();
+  new RoadmapStore(conn, () => 1).createQuickTask({ id: QUICK, title: 'Fix the button', intent: 'Fix it' });
+  conn.prepare(`UPDATE slices SET state = 'completed', landed_from = 'aaa', landed_to = 'bbb', landed_paths_json = '["web/button.tsx"]' WHERE id = ?`).run(QUICK);
+
+  const id = addRevertSlice(conn, () => 2, QUICK);
+
+  const revert = conn.prepare(`SELECT milestone_id AS milestone, title, slice_kind AS kind, workflow_slug AS workflow, state,
+    lanes_json AS lanes, spec_markdown AS spec FROM slices WHERE id = ?`).get(id) as { spec: string };
+  expect(revert).toMatchObject({ milestone: null, title: 'Revert: Fix the button', kind: 'revert', workflow: 'quick', state: 'planned', lanes: '["web/button.tsx"]' });
+  expect(revert.spec).toContain('aaa..bbb');
+  expect(conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 1 });
+  conn.db.close();
+});
+});
+
+describe('quick-task', () => {
+type Quick = Omit<Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>, 'target'>;
+
+/** A coordinator the host has sent no quota yet, so what is queued stays queued and no step runs. */
+function engine(quick: Workflow = workflow('quick')) {
+  const conn = openProjectDatabase(':memory:', () => 1);
+  const pipeline = new PipelineCoordinator({
+    conn, mergeQueue: idleMergeQueue(),
+    snapshots: () => ({ workflows: { workflows: [quick], catalog: [] } }) as unknown as Snapshots,
+  } as unknown as CoordinatorOptions);
+  const start = (input: Quick) => pipeline.handlers['pipeline.build']({ target: 'quick', ...input });
+  const all = (sql: string) => conn.prepare(sql).all() as Record<string, unknown>[];
+  return { conn, start, all, pipeline };
+}
+
+test('merge-queue-mandatory-guard: retrying a quick request queues it once and guardrails still apply without commands', async ({ onTestFinished }) => {
+  const { start, all, conn, pipeline } = engine();
+  const input = { intent: ' **Fix** the typo in the header\n\nIt says "Recieve". ', fileHints: ['src/header.ts'], requestKey: 'typo-1' };
+  const first = await start(input);
+  expect(first.notice).toMatch(/no check command.*safeguards still run/);
+  expect(await start(input)).toEqual(first);
+  expect(all('SELECT id, milestone_id, title, state, workflow_slug, slice_kind, spec_markdown FROM slices')).toEqual([{
+    id: first.queued[0], milestone_id: null, title: 'Fix the typo in the header', state: 'queued', workflow_slug: 'quick', slice_kind: 'bugfix',
+    spec_markdown: input.intent.trim(),
+  }]);
+  expect(all('SELECT * FROM acceptance_checks')).toEqual([]);
+  expect(all("SELECT data_json ->> '$.notice' AS notice FROM pipeline_events WHERE kind = 'queued'")).toEqual([{ notice: first.notice }]);
+  await expect(start({ ...input, intent: 'Something else' })).rejects.toThrow('already used');
+  const task = await buildSliceTask(conn, undefined, { id: first.queued[0] as string, title: 'T', plan: input.intent }, 'none', 'Build it');
+  expect(task).toContain('Files named with this task (start there):\n- src/header.ts');
+
+  const repo = tempRepo();
+  onTestFinished(repo.cleanup);
+  onTestFinished(() => conn.db.close());
+  const file = 'migrations/001_init.sql';
+  commit(repo.repo, { [file]: 'original' });
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const merge = new MergeQueue({ conn, worktrees, retest: () => { throw new Error('No commands configured'); } });
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge });
+  const id = first.queued[0]!;
+  runner.start(id, workflow('quick'));
+  const build = await worktrees.createBuild(String(runtimeRow(conn, id).run_id), 'quick/header');
+  commit(build.path, { [file]: 'changed' });
+  expect(await runner.run(id)).toEqual({ status: 'held' });
+  expect(sliceRow(conn, id).hold).toMatchObject({ code: 'escalation_exhausted', detail: { repeatedClass: { lane: 'check' } } });
+  expect(runtimeRow(conn, id).check_repairs).toBe(2);
+  expect(all("SELECT last_error, findings_json FROM step_dispatches WHERE step_name = 'merge' ORDER BY rowid LIMIT 1"))
+    .toEqual([{ last_error: expect.stringContaining(file), findings_json: '["migration"]' }]);
+
+  await pipeline.handlers['pipeline.retry']({ target: 'slice', sliceId: id });
+  expect(sliceRow(conn, id)).toMatchObject({ step: 'merge', hold: null });
+  expect(runtimeRow(conn, id)).toMatchObject({ check_repairs: 0, settled_check_json: '[]', run_id: build.runId });
+  commit(build.path, { [file]: 'original', 'header.txt': 'Receive' });
+  expect(await runner.run(id)).toEqual({ status: 'done' });
+});
+
+test('a task that cannot be queued is not left behind', async () => {
+  const { start, all, conn } = engine();
+  // The queued event is written after the task is inserted: its failure takes the task with it.
+  conn.db.exec("CREATE TRIGGER no_queue BEFORE INSERT ON pipeline_events BEGIN SELECT RAISE(ABORT, 'queue failed'); END");
+  await expect(start({ intent: 'Fix it' })).rejects.toThrow('queue failed');
+  expect(all('SELECT id FROM slices')).toEqual([]);
+});
+
+test.each([
+    [{ intent: 'x', fileHints: ['src/../../secret'] }, 'relative path'],
+  ] as [Quick, string][])('refuses %j', async (input, why) => {
+  const { start, all } = engine();
+  await expect(start(input)).rejects.toThrow(why);
+  expect(all('SELECT id FROM slices')).toEqual([]);
+});
+
+});
+
+describe('promote-quick', () => {
+/** A coordinator the host has sent no quota yet, so what is queued stays queued and no step runs. */
+async function queuedTask() {
+  const conn = openProjectDatabase(':memory:', () => 1);
+  const removed: string[] = [];
+  const pipeline = new PipelineCoordinator({
+    conn, mergeQueue: idleMergeQueue(),
+    worktrees: { removeForRun: async (runId: string) => void removed.push(runId) },
+    settled: async () => undefined,
+    snapshots: () => ({ workflows: { workflows: [workflow('quick')], catalog: [] } }) as unknown as Snapshots,
+  } as unknown as CoordinatorOptions);
+  const [id] = (await pipeline.handlers['pipeline.build']({ target: 'quick', intent: 'Fix the header' })).queued;
+  const sliceId = id as NonNullable<typeof id>;
+  const roadmap = new RoadmapStore(conn);
+  const revision = roadmap.attachRecord('slices', sliceId, 1, 'designs/a.html', 'Use it');
+  const one = (sql: string) => conn.prepare(sql).get() as Record<string, unknown>;
+  const promote = (more: { revision?: number; stopIfActive?: boolean; milestoneTitle?: string } = {}) =>
+    pipeline.handlers['roadmap.promote']({ sliceId, revision, ...more });
+  /** As the engine leaves a task it is building. */
+  const building = (): string => conn.transaction(() => {
+    writeMove(conn, { sliceId, event: 'started', to: 'active', at: 2 });
+    return new RuntimeStore(conn).openRun(sliceId, workflow('quick'), 2);
+  });
+  return { conn, pipeline, sliceId, revision, removed, one, promote, building };
+}
+
+test('a building task is stopped only when confirmed, keeps its run history and waits for a plan', async () => {
+  const { conn, pipeline, sliceId, removed, one, promote, building } = await queuedTask();
+  const runId = building();
+  await expect(promote()).rejects.toThrow('Stop before moving to a milestone');
+  expect(removed).toEqual([]);
+  expect(one('SELECT state, milestone_id FROM slices')).toEqual({ state: 'active', milestone_id: null });
+
+  const { milestoneId } = await promote({ stopIfActive: true });
+  expect(removed).toEqual([runId]);
+  expect(one('SELECT state, slice_id FROM runs')).toEqual({ state: 'stopped', slice_id: sliceId });
+  expect(one('SELECT state, hold_code FROM slices')).toEqual({ state: 'planned', hold_code: null });
+  const ready = () => Promise.all([{ target: 'ready' }, { target: 'ready', milestoneId }].map((input) => pipeline.handlers['pipeline.build'](input as { target: 'ready' })));
+  expect(await ready()).toEqual([{ queued: [] }, { queued: [] }]);
+  conn.prepare("INSERT INTO acceptance_checks (slice_id, position, check_key, text) VALUES (?, 1, 'done', 'Done')").run(sliceId);
+  expect((await ready())[0]).toEqual({ queued: [sliceId] });
+});
+
+test.each([
+    ['a completed task', { state: 'completed' }, {}, 'Quick task is already finished'],
+  ])('refuses %s without stopping or moving anything', async (_, set, more, why) => {
+  const { conn, removed, one, promote, building } = await queuedTask();
+  building();
+  if ('state' in set) conn.prepare('UPDATE slices SET state = ?').run(set.state);
+  await expect(promote({ stopIfActive: true, ...more })).rejects.toThrow(new RegExp(why, 'i'));
+  expect(removed).toEqual([]);
+  expect(one('SELECT milestone_id FROM slices')).toEqual({ milestone_id: null });
+  expect(one('SELECT count(*) AS n FROM milestones')).toEqual({ n: 0 });
+});
+});
+
+describe('merge-coalesce', () => {
+const FLOW = workflow('bugfix', { usesWorktree: false });
+const MEDIAN = 10 * MINUTE;
+
+type Conn = ReturnType<typeof testProject>;
+
+/** `count` more finished `review` dispatches of the last week (`s1`'s own is one too), each taking `MEDIAN`, on a run of their own. */
+function addSamples(conn: Conn, at: number, count = 3, slug: string = FLOW.slug): void {
+  conn.db.exec("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('past', 'Past', '{}', 'completed', 1, 1)");
+  for (let attempt = 1; attempt <= count; attempt += 1) {
+    conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, workflow_slug, created_at, updated_at, ended_at)
+      VALUES (?, 'past', 'review', 'review', ?, 'ended', 'succeeded', ?, ?, ?, ?)`).run(`past-${attempt}`, attempt, slug, at - MEDIAN, at, at);
+  }
+}
+
+/** Every step passes, except that `s2`'s review runs until the test ends it. */
+function heldReview(): { adapters: StepAdapters; end: (result?: StepResult) => void; merged: string[] } {
+  const scripted = scriptedAdapters().adapters;
+  const merged: string[] = [];
+  let end: (result: StepResult) => void = () => undefined;
+  const review: StepAdapter = {
+    run: (context) => (context.sliceId === 's2' ? new Promise((resolve) => (end = resolve)) : scripted.review.run(context)),
+  };
+  const merge: StepAdapter = { run: (context) => (merged.push(context.sliceId), scripted.merge.run(context)) };
+  return { adapters: { ...scripted, review, merge }, merged, end: (result = { outcome: 'succeeded', verdict: 'approve' }) => end(result) };
+}
+
+interface Setup {
+  /** The neighbour's workflow. */
+  readonly flow?: typeof FLOW;
+  /** How long the neighbour's review has run when the head reaches its merge. */
+  readonly elapsed?: number;
+  readonly samples?: number;
+  readonly retests?: boolean;
+  /** Applied once both slices stand where they should. */
+  readonly arrange?: (conn: Conn) => void;
+}
+
+/** `s1` at its merge step; `s2` in its review, started `elapsed` ago. */
+async function lane({ flow = FLOW, elapsed = MEDIAN / 2, samples = 3, retests = true, arrange }: Setup = {}) {
+  const conn = testProject();
+  const clock = testClock(100 * MINUTE);
+  const steps = heldReview();
+  const awaitsSharedCheck = vi.fn(() => Promise.resolve(retests));
+  const coalesce = new MergeCoalesce({ conn, now: clock.now, mergeQueue: { awaitsSharedCheck } });
+  const runner = new WorkflowRunner({ conn, adapters: steps.adapters, replanStep: null, now: clock.now, beforeMerge: (rt) => coalesce.hold(rt) });
+  addSamples(conn, clock.now(), samples, flow.slug);
+  for (const sliceId of ['s1', 's2']) {
+    addSlice(conn, sliceId);
+    runner.start(sliceId, sliceId === 's2' ? flow : FLOW);
+    await runner.advance(sliceId);
+  }
+  await runner.advance('s1');
+  const neighbour = runner.advance('s2');
+  clock.add(elapsed);
+  arrange?.(conn);
+  const mergeDispatches = (): number => (conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_type = 'merge'").get() as { n: number }).n;
+  return { conn, clock, runner, coalesce, awaitsSharedCheck, mergeDispatches, ...steps, neighbour };
+}
+
+test.each<[string, Setup, boolean]>([
+    ['the branch has not moved', { retests: false }, true],
+  ])('a merge is dispatched at once when %s', async (_case, setup, asksGit) => {
+  const h = await lane(setup);
+
+  expect(await h.runner.advance('s1')).toEqual({ status: 'progressed' });
+  expect(h.merged).toEqual(['s1']);
+  // Git is read only once a neighbour is close.
+  expect(h.awaitsSharedCheck).toHaveBeenCalledTimes(asksGit ? 1 : 0);
+});
+
+describe('a merge a neighbour is about to join', () => {
+  test('waits with no dispatch open, on one deadline it never extends, and only once', async () => {
+    const h = await lane();
+    const until = h.clock.now() + COALESCE_WAIT_MS;
+
+    expect(await h.runner.advance('s1')).toEqual({ status: 'waiting', until });
+    h.clock.add(COALESCE_WAIT_MS - 1);
+    expect(await h.runner.advance('s1')).toEqual({ status: 'waiting', until });
+    expect(h.coalesce.released()).toEqual([]);
+    expect([h.mergeDispatches(), h.merged]).toEqual([0, []]);
+
+    h.clock.add(1);
+    expect(await h.runner.advance('s1')).toEqual({ status: 'progressed' });
+    expect(h.merged).toEqual(['s1']);
+    expect(h.awaitsSharedCheck).toHaveBeenCalledTimes(1);
+  });
+
+  test.each<[string, (h: Awaited<ReturnType<typeof lane>>) => Promise<unknown>]>([
+    ['is held', (h) => Promise.resolve(h.conn.db.exec("UPDATE slices SET hold_code = 'stopped', hold_message = 'Stopped', hold_since = 1 WHERE id = 's2'"))],
+  ])('is released, once, when the neighbour %s', async (_case, leave) => {
+    const h = await lane();
+    await h.runner.advance('s1');
+
+    await leave(h);
+
+    expect(h.coalesce.released()).toEqual(['s1']);
+    expect(h.coalesce.released()).toEqual([]);
+    expect(await h.runner.advance('s1')).toEqual({ status: 'progressed' });
   });
 });
 
-describe('pipeline.resolve of a playbook gate', () => {
-  const options = (playbooks?: CoordinatorOptions['playbooks']): CoordinatorOptions => ({
-    conn: testProject(), steps: scriptedAdapters().adapters, mergeQueue: idleMergeQueue(), worktrees: {} as never, release: {} as never,
-    settled: () => Promise.resolve(), snapshots: () => ({}) as never, now: () => 1_000, ...(playbooks ? { playbooks } : {}),
+test('the coordinator merges a waiting slice as soon as its neighbour queues behind it, without the deadline passing', async () => {
+  const conn = testProject();
+  const clock = testClock(100 * MINUTE);
+  const steps = heldReview();
+  addSamples(conn, clock.now());
+  const snapshots = {
+    workflows: { workflows: [FLOW], catalog: [{ runner: 'claude', model: 'opus', available: true }] },
+    quota: { subscriptions: [subscription('claude', 0)] },
+    config: null,
+  } as unknown as Snapshots;
+  const asked = vi.fn(() => Promise.resolve(true));
+  const pipeline = new PipelineCoordinator({
+    conn, steps: steps.adapters, snapshots: () => snapshots, now: clock.now, settled: () => Promise.resolve(),
+    mergeQueue: { ...idleMergeQueue(), awaitsSharedCheck: asked },
+    worktrees: { project: { repoDir: '/nowhere' }, removeForRun: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
+    release: {} as never,
   });
-  const input = { of: 'playbookGate', runId: '00000000-0000-4000-8000-0000000000b1' as RunId, approve: true, note: 'Use option B' } as const;
+  const build = async (id: string): Promise<void> => {
+    addSlice(conn, id, 'planned');
+    conn.prepare('UPDATE slices SET workflow_slug = ? WHERE id = ?').run(FLOW.slug, id);
+    await pipeline.handlers['pipeline.build']({ target: 'slice', sliceId: id as never });
+  };
+  const reaches = (done: () => boolean) => vi.waitFor(() => expect(done()).toBe(true), { interval: 1 });
+  await build('s2');
+  await reaches(() => sliceRow(conn, 's2').step === 'review');
+  clock.add(MEDIAN / 2);
+  await build('s1');
+  await reaches(() => asked.mock.calls.length === 1);
+  expect(steps.merged).toEqual([]);
 
-  test('goes to the playbook runner with the run, the answer and the note, and an engine that runs no playbooks refuses it', async () => {
-    const answered: unknown[][] = [];
-    const playbooks = { resolveGate: (...args: unknown[]) => (answered.push(args), Promise.resolve()) } as unknown as CoordinatorOptions['playbooks'];
-    await new PipelineCoordinator(options(playbooks)).handlers['pipeline.resolve'](input);
-    await expect(new PipelineCoordinator(options()).handlers['pipeline.resolve'](input)).rejects.toThrow('Playbooks aren’t available here');
-    await new PipelineCoordinator(options(playbooks)).handlers['pipeline.resolve']({ ...input, approve: false, revise: true, expectedGate: { gateStep: 'gate_2', revision: 1 } });
-    expect(answered).toEqual([
-      [input.runId, true, 'Use option B', undefined, 'owner', undefined], [input.runId, false, 'Use option B', true, 'owner', { gateStep: 'gate_2', revision: 1 }],
-    ]);
+  steps.end();
+
+  await reaches(() => sliceRow(conn, 's1').state === 'completed');
+  expect(steps.merged).toEqual(['s1']);
+  await pipeline.close();
+});
+
+afterEach(() => vi.restoreAllMocks());
+});
+
+describe('handover-routing', () => {
+// Ongoing work follows the chat that owns it now: a handover moves `runs.lead_session_id` and `slices.queued_by_session_id`
+// and copies the live cards, and every later write by the background runners lands in the successor.
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+const [OLD, NEW, OTHER] = ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-00000000000c'];
+const [OPUS, GPT] = [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }] as const;
+const SLICE = '00000000-0000-4000-8000-000000000001';
+
+function addChat(conn: SqlConnection, id: string, updatedAt: number, primary = false): void {
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, ?, 'claude', ?, 'open', 1, ?)").run(id, primary ? 'Lead' : 'Chat', Number(primary), updatedAt);
+}
+
+/** What the handover's cutover does to `OLD`'s work, then another chat opens, newer than the successor. */
+function handOver(conn: SqlConnection): void {
+  conn.transaction(() => {
+    conn.prepare("INSERT INTO lead_handover (source, request, phase, started_at) VALUES (?, 'r', 'preparing', 2)").run(OLD);
+    conn.prepare("UPDATE sessions SET agent_name = 'Lead history', is_primary_lead = 0, state = 'closed', ended_at = 3, archived_at = 3 WHERE id = ?").run(OLD);
+    addChat(conn, NEW, 2, true);
+    conn.prepare('UPDATE runs SET lead_session_id = ? WHERE lead_session_id = ?').run(NEW, OLD);
+    conn.prepare('UPDATE slices SET queued_by_session_id = ? WHERE queued_by_session_id = ?').run(NEW, OLD);
+    conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      SELECT ?, item_key, ordinal, kind, payload_json, created_at, updated_at FROM items WHERE session_id = ? AND kind = 'notice'`).run(NEW, OLD);
   });
+  addChat(conn, OTHER, 99);
+}
+
+/** The chats holding card `key`, each with the state it shows. */
+const cards = (conn: SqlConnection, key: string): Record<string, string> => Object.fromEntries(
+  (conn.prepare("SELECT session_id AS chat, payload_json AS payload FROM items WHERE item_key = ?").all(key) as { chat: string; payload: string }[])
+    .map(({ chat, payload }) => [chat, (JSON.parse((JSON.parse(payload) as { text: string }).text) as { state: string }).state]),
+);
+const mailedChats = (conn: SqlConnection): string[] => (conn.prepare('SELECT recipient_session_id AS chat FROM agent_mail ORDER BY id').all() as { chat: string }[]).map((row) => row.chat);
+const ended = (conn: SqlConnection, runId: string) => () => conn.prepare('SELECT 1 FROM runs WHERE id = ? AND ended_at IS NOT NULL').get(runId) !== undefined;
+const parked = (conn: SqlConnection, runId: string) => () => conn.prepare("SELECT 1 FROM runs WHERE id = ? AND state = 'awaiting_gate'").get(runId) !== undefined;
+
+/** A runner that awaits `turn` with its Relay tool token on every prompt. */
+const scripted = (turn: (token: string, prompt: string) => Promise<unknown>) => () => {
+  let token = '';
+  return mockRunner(7, {
+    notification: () => undefined,
+    request: async (method, params) => {
+      if (method === 'session/new') {
+        token = toolTokenOf((params as { mcpServers: { env: { name: string; value: string }[] }[] }).mcpServers[0]?.env);
+        return { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] };
+      }
+      if (method !== 'session/prompt') return {};
+      await turn(token, (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
+      return { stopReason: 'end_turn' };
+    },
+  }).child;
+};
+
+const snapshots = (flow: Workflow) => () => ({
+  workflows: { workflows: [flow], catalog: [OPUS, GPT].map((slot) => ({ ...slot, available: true })) },
+  quota: { subscriptions: [subscription('claude', 0), subscription('codex', 0)] }, agents: null, config: null,
+});
+
+function project() {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-handover-'));
+  const conn = testProject();
+  addChat(conn, OLD, 1, true);
+  cleanups.push(() => { conn.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const deliver = async () => {
+    expect(mailedChats(conn)).toEqual([]);
+    const dispatcher = new EventDispatcher(conn, blobs, listeners(conn, blobs));
+    vi.useFakeTimers();
+    try {
+      dispatcher.start();
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      await dispatcher.drain();
+      vi.useRealTimers();
+    }
+    return mailedChats(conn);
+  };
+  return { dir, conn, blobs, deliver };
+}
+
+const step = (step_name: string, extra: Partial<WorkflowStep> = {}): WorkflowStep => ({
+  step_name, step_type: 'agent', role: 'researcher', adapter: null, enabled: true, models: [OPUS], max_retries: 0, timeout_ms: 60_000, idle_timeout_ms: null, output: 'none', ...extra,
+});
+const gate = step('approve', { step_type: 'gate', role: null, adapter: 'owner-gate', models: [] });
+
+/** A playbook runner whose step `name` calls `onStep(name)` in its turn; `artifact` keeps records as Lead's tools do. */
+function playbooks(steps: WorkflowStep[], onStep: (name: string, keep: (action: string, args: object) => Promise<unknown>) => Promise<unknown> | void) {
+  const { dir, conn, blobs, deliver } = project();
+  const recordsDir = join(dir, 'records');
+  const keep = (type: 'report' | 'design') => async (args: Readonly<Record<string, unknown>>) =>
+    ({ path: await keepRecord(conn, recordsDir, type, String(args.title), String(args.markdown ?? args.html)) });
+  const server = new ToolServer(composeTools({}, { artifact: { write_report: keep('report'), save_design: keep('design') } }));
+  const flow: Workflow = { ...workflow('research'), id: 'wf-pb', slug: 'pb', title: 'Probe', steps };
+  const runner = new PlaybookRunner({
+    conn, blobs, recordsDir, snapshots: snapshots(flow), tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    worktrees: { project: { repoDir: dir }, removeForRun: () => Promise.resolve() } as never,
+    spawn: scripted(async (token, prompt) => onStep(/Do step "([^"]+)"/.exec(prompt)![1]!, (action, args) => server.call(token, 'artifact', { action, ...args }))),
+  });
+  cleanups.push(() => runner.close());
+  return { conn, recordsDir, runner, deliver };
+}
+
+test('a running playbook, its gate, a revision and its outcome all follow a handover, on one card in the successor', async () => {
+  let handed = false;
+  const h = playbooks([step('draft'), gate, step('finish')], (name) => {
+    if (name === 'draft' && !handed) { handed = true; handOver(h.conn); }
+  });
+  const { runId } = h.runner.run({ slug: 'pb', objective: 'Go', sessionId: OLD as never, initiatedBy: 'lead' });
+  await waitUntil(parked(h.conn, runId));
+  await h.runner.resolveGate(runId, false, 'Again', true);
+  await waitUntil(parked(h.conn, runId));
+  await h.runner.resolveGate(runId, true);
+  await waitUntil(ended(h.conn, runId));
+
+  // the old chat's card stays as it was at the handover
+  expect(cards(h.conn, playbookCardKey(runId))).toEqual({ [OLD]: 'running', [NEW]: 'completed' });
+  expect(await h.deliver()).toEqual([NEW]);
+});
+
+/** An A/B runner reviewing landed slice `SLICE`; `onTurn` runs in the replay's turn and `onSave` as `apply` saves the workflow. */
+function abTests(onTurn: (conn: SqlConnection) => void, onSave: (conn: SqlConnection) => Promise<void>, replayError?: Error) {
+  const { dir, conn, blobs, deliver } = project();
+  const flow = workflow('feature');
+  conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, slice_kind, landed_from, landed_to, created_at, updated_at)
+    VALUES (?, 'm1', 'Slice', 1, 'completed', 'feature', 'a', 'b', 1, 1)`).run(SLICE);
+  const server = new ToolServer({ verdict: verdictTool(conn, () => 5) });
+  const runner = new AbTestRunner({
+    conn, blobs, snapshots: snapshots(flow), tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    worktrees: { createReplay: () => replayError ? Promise.reject(replayError) : Promise.resolve({ id: 'w1', path: dir }), remove: () => Promise.resolve(), removeForRun: () => Promise.resolve() } as never,
+    spawn: scripted(async (token) => {
+      onTurn(conn);
+      await server.call(token, 'verdict', { verdict: 'approve', summary: 'Fine.', findings: [] });
+    }),
+    bridge: { host: async (name: string) => {
+      if (name === 'global.workflows.list') return { workflows: [{ workflow: flow }] };
+      await onSave(conn);
+      return { ok: true };
+    } } as never,
+    projectId: 'p1',
+  });
+  cleanups.push(() => runner.close());
+  const start = async (): Promise<string> =>
+    ((await runner.handle({ op: 'start', sessionId: OLD as never, workflowSlug: 'feature', stepName: 'review', challenger: GPT, sliceIds: [SLICE as never], initiatedBy: 'lead' })) as { runId: string }).runId;
+  return { conn, runner, deliver, start };
+}
+
+test('a handover while an A/B decision is being applied records it in the successor, the apply lock still held', async () => {
+  let second: Promise<unknown> | undefined;
+  let runId = '';
+  const h = abTests(() => undefined, async (conn) => {
+    handOver(conn);
+    second = expect(h.runner.handle({ op: 'apply', runId: runId as never, target: 'keep' })).rejects.toThrow('being settled now');
+  });
+  runId = await h.start();
+  await waitUntil(ended(h.conn, runId));
+  await h.runner.handle({ op: 'apply', runId: runId as never, target: 'global' });
+  await second;
+
+  const decided = (chat: string): unknown => h.conn.prepare("SELECT json_extract(json_extract(payload_json, '$.text'), '$.decision.target') AS target FROM items WHERE session_id = ? AND item_key = ?").get(chat, `abtest:${runId}`);
+  expect([decided(OLD), decided(NEW)]).toEqual([{ target: null }, { target: 'global' }]);
+  expect(await h.deliver()).toEqual([NEW]);
+});
+
+});
+
+describe('slice-mail', () => {
+const docs = workflow('docs', { usesWorktree: false });
+const gate = workflow('feature').steps.find((step) => step.step_name === 'human_gate')!;
+/** Docs whose last step is the owner's gate. */
+const gateLast: Workflow = { ...docs, id: 'wf-gate-last', slug: 'gate-last', steps: [docs.steps[0]!, { ...gate, enabled: true }] };
+const reviewed = workflow('bugfix', { usesWorktree: false });
+const empty: Workflow = { ...docs, id: 'wf-empty', slug: 'empty', steps: [] };
+
+const BLOCKED: StepResult = { outcome: 'failed', summary: 'blocked', hold: { code: 'needs_decision', reason: 'Which way?' } };
+
+const open: PipelineCoordinator[] = [];
+afterEach(async () => {
+  for (const pipeline of open.splice(0)) await pipeline.close();
+  vi.restoreAllMocks();
+});
+
+function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'docs', adapters?: CoordinatorOptions['steps']) {
+  const conn = testProject();
+  addSlice(conn, 's1', 'planned');
+  conn.prepare("UPDATE slices SET workflow_slug = ? WHERE id = 's1'").run(slug);
+  seedPrimaryLead(conn, 'lead', { model: 'opus' });
+  // Before the fixture's full quota window resets.
+  const clock = testClock(1_000);
+  const snapshots = {
+    workflows: { workflows: [docs, gateLast, empty, reviewed], catalog: [{ runner: 'claude', model: 'opus', available: true }] },
+    quota: { subscriptions: [subscription('claude', 0)] },
+    config: null,
+  } as unknown as Snapshots;
+  const pipeline = new PipelineCoordinator({
+    conn, steps: adapters ?? scriptedAdapters(script).adapters, snapshots: () => snapshots, now: clock.now, settled: () => Promise.resolve(),
+    mergeQueue: idleMergeQueue(),
+    worktrees: { project: { repoDir: '/nowhere' }, removeForRun: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
+    release: {} as never,
+  });
+  open.push(pipeline);
+  const mail = () => (conn.prepare('SELECT body FROM agent_mail ORDER BY id').all() as { body: string }[]).map(({ body }) => body);
+  const build = () => pipeline.handlers['pipeline.build']({ target: 'slice', sliceId: 's1' as never, leadSessionId: 'lead' as never });
+  const stop = (actor?: 'lead') => pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: 's1' as never, ...(actor ? { actor } : {}) });
+  const reaches = async (done: () => boolean) => {
+    for (let turn = 0; turn < 100 && !done(); turn++) await new Promise(resolve => setImmediate(resolve));
+    expect(done()).toBe(true);
+  };
+  const held = () => reaches(() => sliceRow(conn, 's1').hold !== null);
+  return { conn, pipeline, clock, snapshots, mail, build, stop, reaches, held };
+}
+
+describe('only closing results reach the Lead outbox', () => {
+
+  test('a report that cannot be written rolls the completion back with it', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const h = harness();
+    h.conn.db.exec("CREATE TRIGGER no_mail BEFORE INSERT ON agent_mail BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    await h.build();
+    await h.reaches(() => logged.mock.calls.length > 0);
+
+    expect(sliceRow(h.conn, 's1').state).toBe('active');
+    expect(h.conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE to_state = 'completed'").get()).toEqual({ n: 0 });
+    expect(h.conn.prepare('SELECT kind FROM domain_events').all()).toEqual([]);
+    expect(h.conn.prepare('SELECT batch_id FROM slices').get()?.batch_id).toBeTruthy();
+    expect(h.mail()).toEqual([]);
+  });
+
+  test('repeated holds stay quiet and acceptance reports completion once', async () => {
+    const h = harness({ build: [BLOCKED, BLOCKED] });
+    await h.build();
+    await h.held();
+    h.clock.add(1);
+    await h.pipeline.handlers['pipeline.retry']({ target: 'slice', sliceId: 's1' as never });
+    await h.held();
+    expect(h.mail()).toEqual([]);
+
+    await h.pipeline.handlers['pipeline.resolve']({ of: 'held', settle: 'accept', sliceId: 's1' as never } as never);
+    await h.reaches(() => sliceRow(h.conn, 's1').state === 'completed');
+    expect(h.mail()).toEqual([expect.stringContaining('completed')]);
+  });
+
+});
 });

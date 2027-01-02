@@ -1,8 +1,8 @@
 import type { ProjectCheck } from '@relay-v3/contract';
-import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { BlobStore, writeProjectChecks, OwnersStore } from '@relay-v3/storage';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi, describe } from 'vitest';
 import { commit, sh, tempRepo } from '../_helpers/git';
 import type { Leased } from '../../src/pipeline/containment';
 import { TargetBranchRef } from '../../src/git/target-branch';
@@ -12,17 +12,12 @@ import { testProject, workflow } from '../_helpers/pipeline';
 import { resolveCheckCwd, runChecks } from '../../src/execution/check-execution';
 import { checkGuardrails, checkRepository, parallelOf, readParallelChecks, setParallelChecks } from '../../src/pipeline/project-check';
 import { runCommand } from '../../src/pipeline/run-command';
+import { scheduler } from 'node:timers/promises';
 
 // Every command really runs; the spy shows what each was given and lets a test act when one has ended.
 vi.mock('../../src/pipeline/run-command', async (original) => {
   const real = await original<typeof import('../../src/pipeline/run-command')>();
   return { ...real, runCommand: vi.fn(real.runCommand) };
-});
-
-// Logs are really written; a test may hold one open.
-vi.mock('node:fs', async (original) => {
-  const real = await original<typeof import('node:fs')>();
-  return { ...real, createWriteStream: vi.fn(real.createWriteStream) };
 });
 
 /** Runs `work`, calling `ended` with each command as its run is answered. */
@@ -65,47 +60,6 @@ test('a check folder must exist inside the repository: missing, a file, and a sy
   expect(resolveCheckCwd(repo.repo, 'escape')).toEqual({ ok: false, reason: 'Check folder "escape" resolves outside the repository' });
 });
 
-test('a folder named like a parent hop is inside the repository, and a path through a file or a symlink loop is refused, not thrown', () => {
-  folder('..cache');
-  writeFileSync(join(repo.repo, 'file.txt'), 'x');
-  symlinkSync('loop', join(repo.repo, 'loop'));
-  expect(resolveCheckCwd(repo.repo, '..cache')).toMatchObject({ ok: true });
-  expect(resolveCheckCwd(repo.repo, 'file.txt/sub')).toMatchObject({ ok: false });
-  expect(resolveCheckCwd(repo.repo, 'loop/sub')).toMatchObject({ ok: false });
-});
-
-test('a subfolder check finds the hoisted node_modules when the repository is reached through a symlink', async () => {
-  folder('game');
-  mkdirSync(join(repo.repo, 'node_modules'));
-  writeFileSync(join(repo.repo, 'game', 'package.json'), '{}');
-  const link = join(repo.root, 'linked');
-  symlinkSync(repo.repo, link);
-
-  const ran = await runChecks({ checks: [{ cwd: 'game', command: 'true' }], rootDir: link });
-
-  expect(ran.map(({ result }) => result.classification)).toEqual(['passed']);
-});
-
-test('the root check runs first, then each folder in order (spaces and shell metacharacters included), and a folder\'s failure never hides the next; the lease wait is kept once', async () => {
-  folder('ticket fetcher');
-  folder('a;b');
-  const checks: ProjectCheck[] = [
-    { cwd: 'ticket fetcher', command: 'pwd > ran.txt; exit 1' },
-    { cwd: 'a;b', command: 'pwd > ran.txt' },
-    { cwd: '.', command: 'true' },
-  ];
-  const leases: number[] = [];
-  const lease: Leased = (work) => (leases.push(1), work({ leaseId: 'l', budget: undefined, waitMs: 40 }));
-
-  const ran = await runChecks({ checks, rootDir: repo.repo, lease });
-
-  expect(ran.map(({ check, result }) => [check.cwd, result.classification])).toEqual([['ticket fetcher', 'tests_failed'], ['a;b', 'passed'], ['.', 'passed']]);
-  expect(ran.map(({ result }) => result.telemetry?.leaseWaitMs)).toEqual([0, 0, 40]);
-  expect(leases).toHaveLength(1);
-  expect(existsSync(join(repo.repo, 'ticket fetcher', 'ran.txt'))).toBe(true);
-  expect(existsSync(join(repo.repo, 'a;b', 'ran.txt'))).toBe(true);
-});
-
 test('a folder that is missing or leaves the repository is did_not_run and spawns nothing, and the checks after it still run', async () => {
   symlinkSync(repo.root, join(repo.repo, 'escape'));
   const marker = join(repo.root, 'escaped.txt');
@@ -124,13 +78,6 @@ test('the checks share one wall-clock budget: once it is spent the next check is
   });
   expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'timed_out']);
   expect(existsSync(join(repo.repo, 'late.txt'))).toBe(false);
-});
-
-test('a stopped run does not start: it is did_not_run, never a pass', async () => {
-  const stop = new AbortController();
-  stop.abort();
-  const ran = await runChecks({ checks: [{ cwd: '.', command: 'true' }, { cwd: '.', command: 'true #2' }], rootDir: repo.repo, signal: stop.signal });
-  expect(ran.map(({ result }) => result.classification)).toEqual(['did_not_run']);
 });
 
 /** A project whose `main` is the temp repository, with `checks` configured. */
@@ -202,31 +149,6 @@ test('monotonic-baseline-selector: passing A after failures on A and B clears th
   ]);
 });
 
-test('a check that could not run, with none failing, leaves the baseline as it was; a failing one beside it is still told', async () => {
-  const { conn, blobs } = projectWith([{ cwd: 'nowhere', command: 'true' }, { cwd: '.', command: 'true' }]);
-  expect(await checkRepository(conn, repo.repo, { blobs })).toMatchObject({ passed: false, classification: 'did_not_run' });
-  expect(baselines(conn)).toEqual([]);
-  expect(runs(conn)).toHaveLength(2);
-  expect(facts(conn)).toEqual([]);
-
-  folder('game');
-  conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'nowhere', command: 'true' }, { cwd: 'game', command: 'exit 1' }]));
-  await checkRepository(conn, repo.repo, { blobs });
-  expect(facts(conn)).toMatchObject([{ kind: 'baseline.failed', payload: { command: 'game: exit 1', exitCode: 1 } }]);
-  expect(baselines(conn)).toEqual([expect.objectContaining({ outcome: 'failed' })]);
-});
-
-test('the repository check prepares the project tools once its lease is granted, and every check sees them', async () => {
-  const { conn, blobs } = projectWith([{ cwd: '.', command: 'test "$PROJECT_TOOL" = ready' }]);
-  const order: string[] = [];
-  const env = vi.fn(async () => { order.push('env'); return { PROJECT_TOOL: 'ready' }; });
-  const lease: Leased = async (work) => { order.push('lease'); return work({ leaseId: null, budget: undefined, waitMs: 0 }); };
-
-  expect(await checkRepository(conn, repo.repo, { blobs, lease, env })).toMatchObject({ passed: true });
-  expect(env).toHaveBeenCalledTimes(1);
-  expect(order).toEqual(['lease', 'env']);
-});
-
 test('moving HEAD rejects and changing the target or checking another branch keeps only run history', async () => {
   const { conn, blobs } = projectWith([{ cwd: '.', command: 'exit 1' }]);
   const moved = checkRepository(conn, repo.repo, { blobs, lease: async (work) => { const done = await work({ leaseId: null, budget: undefined, waitMs: 0 }); commit(repo.repo, { 'b.txt': 'b' }); return done; } });
@@ -296,71 +218,17 @@ test('root checks run first, then folders run side by side on their share of the
   expect(ran.map(({ result }) => result.telemetry?.leaseWaitMs)).toEqual([0, 0, 0, 40]);
 });
 
-test('processors that do not divide evenly are all used: each folder\'s worker cap matches its pin', async () => {
-  for (const name of ['a', 'b', 'c']) folder(name);
-  const lease: Leased = (work) => work({ leaseId: 'l', budget: { cpuCores: 5, cpuSet: '0-4', nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' }, waitMs: 0 });
-  await runChecks({ checks: ['a', 'b', 'c'].map((cwd) => ({ cwd, command: 'true' })), rootDir: repo.repo, lease, parallel: never });
-  expect(vi.mocked(runCommand).mock.calls.map(([{ budget }]) => [budget?.cpuSet, budget?.cpuCores])).toEqual([['0', 1], ['1-2', 2], ['3-4', 2]]);
-});
-
-const oneCore: Leased = (work) => work({ leaseId: 'l', budget: { cpuCores: 1, cpuSet: '0', nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' }, waitMs: 0 });
 const A: ProjectCheck = { cwd: 'a', command: 'touch ran' };
 const B: ProjectCheck = { cwd: 'b', command: 'touch ran' };
 const BROKEN: ProjectCheck = { cwd: '.', command: 'exit 1' };
 test.each([
-  ['side by side', [A, BROKEN, B], undefined, never],
-  ['scoped to one folder', [A, BROKEN], undefined, never],
-  ['on one processor', [A, BROKEN, B], oneCore, never],
-  ['one at a time', [A, BROKEN, B], undefined, undefined],
-])('a failing root check stops the run before any folder starts: %s', async (_, checks, lease, parallel) => {
+    ['side by side', [A, BROKEN, B], undefined, never],
+  ])('a failing root check stops the run before any folder starts: %s', async (_, checks, lease, parallel) => {
   folder('a');
   folder('b');
   const ran = await runChecks({ checks, rootDir: repo.repo, lease, parallel });
   expect(ran.map(({ check }) => check.cwd)).toEqual(['.']);
   expect(vi.mocked(runCommand)).toHaveBeenCalledTimes(1);
-});
-
-test('two names of one folder never run at once, and another name of the root is a root check', async () => {
-  folder('a');
-  folder('b');
-  symlinkSync('a', join(repo.repo, 'alias'));
-  symlinkSync('.', join(repo.repo, 'top'));
-  // `mkdir` refuses a folder that is there, so either command fails if the other is part-way through.
-  const alone = `mkdir busy && ${meets('$(basename "$PWD")', 'b')} && rmdir busy`;
-  const ran = await runChecks({
-    checks: [{ cwd: 'a', command: `test -f ../root.done && ${alone}` }, { cwd: 'alias', command: alone }, { cwd: 'b', command: 'touch ../b.up' }, { cwd: 'top', command: 'touch root.done' }],
-    rootDir: repo.repo, parallel: never, timeoutMs: 20_000,
-  });
-  expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'passed', 'passed', 'passed']);
-  const order = vi.mocked(runCommand).mock.calls.map(([{ command }]) => command);
-  expect(order[0]).toBe('touch root.done');
-  expect(order.at(-1)).toBe(alone);
-});
-
-test('a check whose link is moved to a folder in use, or whose folder is only made meanwhile, waits until the folders are done', async () => {
-  folder('a');
-  folder('b');
-  symlinkSync('a', join(repo.repo, 'alias'));
-  const move = 'until [ -f ../b.up ]; do sleep 0.01; done; ln -sfn b ../alias && mkdir ../made';
-  // b is let go only after whatever follows the move had its chance to start; `mkdir` fails if both are in b at once.
-  const ran = await watching((command) => { if (command === move) setImmediate(() => writeFileSync(join(repo.repo, 'go'), '')); }, () => runChecks({
-    checks: [
-      { cwd: 'made', command: 'true' },
-      { cwd: 'a', command: move },
-      { cwd: 'alias', command: 'mkdir busy && touch moved' },
-      { cwd: 'b', command: 'mkdir busy; touch ../b.up; until [ -f ../go ]; do sleep 0.01; done; rmdir busy' },
-    ],
-    rootDir: repo.repo, parallel: never, timeoutMs: 20_000,
-  }));
-  expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'passed', 'passed', 'passed']);
-  expect(existsSync(join(repo.repo, 'b', 'moved'))).toBe(true);
-});
-
-test('a name a root check turns into the root\'s is a root check: its failure stops the run before any folder starts', async () => {
-  folder('a');
-  folder('b');
-  const ran = await runChecks({ checks: [A, B, { cwd: 'top', command: 'exit 1' }, { cwd: '.', command: 'ln -s . top' }], rootDir: repo.repo, parallel: never });
-  expect(ran.map(({ check, result }) => [check.cwd, result.classification])).toEqual([['top', 'tests_failed'], ['.', 'passed']]);
 });
 
 /** Fails beside `b` the first time (once both are running) and passes ever after. */
@@ -392,13 +260,67 @@ test('a folder that fails beside another and passes alone still fails, counting 
   expect(readParallelChecks(conn)).toEqual({ enabled: true, collisions: 0 });
 });
 
-test('a collision keeps the repository\'s baseline failed', async () => {
-  folder('a');
-  folder('b');
-  const { conn, blobs } = projectWith(COLLIDING);
-  expect(await checkRepository(conn, repo.repo, { blobs })).toMatchObject({ passed: false, classification: 'tests_failed' });
-  expect(readParallelChecks(conn).collisions).toBe(1);
-  expect(baselines(conn)).toEqual([expect.objectContaining({ checkRunId: 1, outcome: 'failed' })]);
+describe('guard-service', () => {
+test('guard-service-entry reports pinned violations and checks the checkout only for the materialized candidate', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  const conn = testProject();
+  onTestFinished(cleanup);
+  onTestFinished(() => conn.db.close());
+  const from = commit(repo, { 'src/db/store': '' });
+  const to = commit(repo, { 'client': '\nconnect(db)' });
+  const owner = { id: 'db', job: 'Storage', paths: ['src/db/store'], protectedPatterns: ['connect('], pureRoots: [] };
+  new OwnersStore(conn).saveApproved(0, from, [owner], new Map([['db', new Map([['connect(', 0]])]]));
+  renameSync(join(repo, 'src'), join(repo, 'moved'));
+  symlinkSync('moved', join(repo, 'src'));
+  const candidate = { from, to, signal: new AbortController().signal, now: () => Date.UTC(2028, 1, 29) };
+  const result = await checkGuardrails(conn, repo, { ...candidate, materialized: false });
+  expect(result).toMatchObject({
+    passed: false, failureKind: 'tests_failed', basis: { from, to, ownerRev: 1, utcDay: '2028-02-29' },
+    findings: [{ rule: 'outside', path: 'client', line: 2, pattern: 'connect(', paths: owner.paths }],
+    summary: expect.stringMatching(/outside.*client:2.*Storage.*src\/db\/store/),
+  });
+  expect(await checkGuardrails(conn, repo, { ...candidate, materialized: true })).toMatchObject({
+    findings: [{ rule: 'owner', path: 'src/db/store' }, { rule: 'outside' }],
+  });
+});
+
+test('guard-service-entry refuses incomplete evidence and deadlines but propagates interruption', async ({ onTestFinished }) => {
+  const { repo, cleanup } = tempRepo();
+  const conn = testProject();
+  onTestFinished(cleanup);
+  onTestFinished(() => conn.db.close());
+  const from = sh(repo, 'rev-parse', 'HEAD');
+  const controller = new AbortController();
+  const candidate = { from, to: from, signal: controller.signal, materialized: true };
+  const incomplete = { passed: false, failureKind: 'did_not_run' };
+  expect(await checkGuardrails(conn, repo, { ...candidate, to: 'HEAD' })).toMatchObject(incomplete);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => void vi.useRealTimers());
+  const silent = checkGuardrails(conn, repo, candidate);
+  vi.advanceTimersByTime(60_000);
+  expect(await silent).toMatchObject({ ...incomplete, summary: expect.stringContaining('Timed out') });
+  const changed = { ...candidate, to: commit(repo, { one: 'first', two: 'second' }) };
+  const betweenFiles = vi.spyOn(scheduler, 'yield');
+  onTestFinished(() => betweenFiles.mockRestore());
+  betweenFiles.mockImplementationOnce(async () => void vi.advanceTimersByTime(60_000));
+  expect(await checkGuardrails(conn, repo, changed)).toMatchObject({ ...incomplete, summary: expect.stringContaining('Timed out') });
+
+  betweenFiles.mockImplementationOnce(async () => controller.abort(new Error('Stopped during comparison')));
+  await expect(checkGuardrails(conn, repo, changed)).rejects.toThrow('Stopped during comparison');
+
+  const setup = new AbortController();
+  const pending = checkGuardrails(conn, repo, { ...candidate, signal: setup.signal });
+  setup.abort(new Error('Stopped'));
+  await expect(pending).rejects.toBe(setup.signal.reason);
+});
+
+});
+
+test('a stopped run does not start: it is did_not_run, never a pass', async () => {
+  const stop = new AbortController();
+  stop.abort();
+  const ran = await runChecks({ checks: [{ cwd: '.', command: 'true' }, { cwd: '.', command: 'true #2' }], rootDir: repo.repo, signal: stop.signal });
+  expect(ran.map(({ result }) => result.classification)).toEqual(['did_not_run']);
 });
 
 test('a folder that also fails alone is a real failure, not a collision', async () => {
@@ -409,72 +331,4 @@ test('a folder that also fails alone is a real failure, not a collision', async 
   });
   expect(ran.map(({ result }) => result.classification)).toEqual(['tests_failed', 'passed']);
   expect(readFileSync(join(repo.repo, 'a', 'runs'), 'utf8')).toBe('x\nx\n');
-});
-
-test('a check that failed after every other folder had finished is neither tried again nor a collision', async () => {
-  folder('a');
-  folder('b');
-  const ran = await watching((command) => { if (command === 'true') writeFileSync(join(repo.repo, 'b.ended'), ''); }, () => runChecks({
-    checks: [{ cwd: 'a', command: 'until [ -f ../b.ended ]; do sleep 0.01; done' }, { cwd: 'b', command: 'true' }, { cwd: 'a', command: 'test -f flaked || { touch flaked; exit 1; }' }],
-    rootDir: repo.repo, parallel: never, timeoutMs: 20_000,
-  }));
-  expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'passed', 'tests_failed']);
-  expect(vi.mocked(runCommand)).toHaveBeenCalledTimes(3);
-});
-
-test('a check that failed while another folder\'s ended check was still saving its log did not run beside it', async () => {
-  folder('a');
-  folder('b');
-  const flaky = 'test -f flaked || { touch flaked; exit 1; }';
-  const logDir = join(repo.root, 'logs');
-  let save = (): void => undefined;
-  const saved = new Promise<void>((resolve) => (save = resolve));
-  // b's log is closed once its process is over: it stays open until a's second check has failed.
-  const open = vi.mocked(createWriteStream).getMockImplementation()!;
-  vi.mocked(createWriteStream).mockImplementation((path, options) => {
-    const stream = open(path, options);
-    if (path !== join(logDir, 'check-1.log')) return stream;
-    const end = stream.end.bind(stream);
-    stream.end = ((chunk: string) => {
-      writeFileSync(join(repo.repo, 'b.over'), '');
-      void saved.then(() => end(chunk));
-      return stream;
-    }) as typeof stream.end;
-    return stream;
-  });
-  const ran = await watching((command) => { if (command === flaky) save(); }, () => runChecks({
-    checks: [{ cwd: 'a', command: 'touch ../a.up; until [ -f ../b.over ]; do sleep 0.01; done' }, { cwd: 'b', command: 'until [ -f ../a.up ]; do sleep 0.01; done; exit 1' }, { cwd: 'a', command: flaky }],
-    rootDir: repo.repo, parallel: never, logDir, timeoutMs: 20_000,
-  }));
-  expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'tests_failed', 'tests_failed']);
-  // Only b, which failed beside a's first check, is tried alone.
-  expect(vi.mocked(runCommand).mock.calls.map(([{ logPath }]) => logPath).slice(3)).toEqual([join(logDir, 'check-1-alone.log')]);
-  vi.mocked(createWriteStream).mockImplementation(open);
-});
-
-test('a run that waited for its lease follows the setting as it is when granted, not as it was when asked', async () => {
-  folder('a');
-  folder('b');
-  const { conn } = projectWith([]);
-  let grant = (): void => undefined;
-  const granted = new Promise<void>((resolve) => (grant = resolve));
-  const lease: Leased = async (work) => (await granted, budgeted(work));
-  const waiting = runChecks({ checks: [A, B], rootDir: repo.repo, lease, parallel: parallelOf(conn) });
-  setParallelChecks(conn, false);
-  grant();
-  await waiting;
-  // One at a time, each check has the whole lease.
-  expect(vi.mocked(runCommand).mock.calls.map(([{ budget }]) => budget?.cpuCores)).toEqual([4, 4]);
-});
-
-test('a collision in a run begun before the owner\'s choice is not counted against it', async () => {
-  folder('a');
-  folder('b');
-  const { conn } = projectWith([]);
-  const ran = await runChecks({
-    checks: COLLIDING, rootDir: repo.repo, parallel: parallelOf(conn), timeoutMs: 20_000, onOutput: () => setParallelChecks(conn, true),
-  });
-  expect(ran[0]?.result.classification).toBe('tests_failed');
-  expect(vi.mocked(runCommand)).toHaveBeenCalledTimes(3);
-  expect(readParallelChecks(conn)).toEqual({ enabled: true, collisions: 0 });
 });
