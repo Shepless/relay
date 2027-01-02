@@ -132,6 +132,15 @@ test('destination migrations are immutable before text filtering, even without o
   expect(evaluateGuardrails(input, [], new Map(), midnight)).toEqual(paths.sort().map(path => ({ rule: 'migration', path })));
 });
 
+test('test files inside migration folders may change while real and fixture migrations stay protected', () => {
+  for (const path of ['migrations/001_init.test.ts', 'db/Migrations/002/up.SPEC.ts']) {
+    expect(check('old', 'new', path), path).toEqual([]);
+  }
+  for (const path of ['migrations/001_init.ts', 'migrations/001.test', 'migrations/001.test.d/up', 'fixtures/migrations/001.ts']) {
+    expect(check('old', 'new', path), path).toEqual([{ rule: 'migration', path }]);
+  }
+});
+
 test('a diff over 8 MiB is inspected in chunks, with violations in the last file still caught', async ({ onTestFinished }) => {
   const { repo, cleanup } = tempRepo();
   onTestFinished(cleanup);

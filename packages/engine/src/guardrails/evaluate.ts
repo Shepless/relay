@@ -36,7 +36,9 @@ function present(path: string, modes: ReadonlyMap<string, string>) {
 
 // Below a migration(s) directory at any depth, a file or ancestor folder starts
 // with digits (optional V prefix), followed by end, dot, underscore or hyphen.
+// Test files (name.test.ext, name.spec.ext) are not migrations.
 function migration(path: string) {
+  if (/\.(?:test|spec)\.[^./]+$/i.test(path)) return false;
   const parts = path.split('/');
   const root = parts.findIndex(part => /^migrations?$/i.test(part));
   return root >= 0 && parts.slice(root + 1).some(part => /^v?\d+(?:[._-]|$)/i.test(part));
