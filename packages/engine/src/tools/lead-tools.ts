@@ -355,7 +355,7 @@ function releaseTools(procedures: Pick<Procedures, 'release.cut' | 'release.edit
         const lead = isId('session', caller.sessionId) ? { leadSessionId: caller.sessionId } : {};
         return procedures['release.landMilestone'](input('release.landMilestone', { ...args, async: true, ...lead }));
       },
-      sync_prs: () => procedures['release.pullRequests'](input('release.pullRequests', {})),
+      sync_prs: (args) => procedures['release.pullRequests'](input('release.pullRequests', args)),
     },
   };
 }

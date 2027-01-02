@@ -1,5 +1,5 @@
 // The engine's shared GitHub plumbing: which repository `origin` points at, and one GraphQL call through the host's own `gh`.
-import type { GithubResult, RpcOutput } from '@relay-v3/contract';
+import type { GithubPageFetch, GithubResult, RpcOutput } from '@relay-v3/contract';
 import type { RunCommand } from '../git/github';
 
 const GITHUB_REMOTE = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
@@ -31,6 +31,14 @@ export async function ghGraphql(
     return { failed: '' };
   }
 }
+
+/** Further pages of a GitHub list, read through the same `gh`. */
+export const githubPages = (run: RunCommand, repoDir: string): GithubPageFetch => async (query, { id, cursor }) => {
+  const reply = await ghGraphql(run, repoDir, query, [['id', id], ['cursor', cursor]]);
+  if ('raw' in reply) return { ok: true, value: reply.raw };
+  const limited = /rate limit/i.test(reply.failed);
+  return { ok: false, code: limited ? 'rate_limited' : 'invalid_response', message: limited ? 'GitHub is rate limiting this sign-in.' : 'GitHub could not be reached for the rest of this list.' };
+};
 
 export type Fault = Extract<RpcOutput<'external.react'>, { op: 'fault' }>;
 export const fault = (code: Fault['fault']['code'], message: string): Fault => ({ op: 'fault', fault: { code, message } });

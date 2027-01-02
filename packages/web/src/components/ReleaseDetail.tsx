@@ -29,7 +29,7 @@ export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices']
   /** Roadmap code for the slice, e.g. `M143 · 46` or `46`; a standalone quick task has none. */
   readonly code?: string;
 };
-export type Pulls = { readonly open: readonly PullRequest[]; readonly error: RenderedSurface | null };
+export type Pulls = { readonly open: readonly PullRequest[]; readonly error: RenderedSurface | null; readonly showMore: (() => void) | null };
 
 interface ReleaseNotesController {
   readonly save: (notes: string) => void;
@@ -207,6 +207,7 @@ function PullRequests({ pulls }: { readonly pulls: Pulls }) {
               </li>
             ))}
           </ul>
+          {pulls.showMore !== null && <Button variant="ghost" size="sm" className="mt-1" onClick={pulls.showMore}>Show more</Button>}
         </DetailSection>
       )}
     </>

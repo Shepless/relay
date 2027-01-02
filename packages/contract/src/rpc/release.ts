@@ -1,4 +1,4 @@
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string } from '../schema';
 import { count, done, lifecycleState, milestoneId, name, none, procedure, sessionId, sliceId, timestamp } from './common';
 
 const deliveryMode = oneOf(['direct', 'pull_request', 'milestone_branch']);
@@ -171,7 +171,8 @@ export const RELEASE_PROCEDURES = {
     object({ settings: releaseSettings, status: optional(deliveryStatus) }),
   ),
   'release.pullRequests': procedure(
-    none,
+    /** `limit`: how many open pull requests to list, newest first; a full answer may have more behind it. */
+    object({ limit: optional(number({ integer: true, min: 1 })) }),
     object({
       canOpen: boolean(),
       reason: nullable(string()),

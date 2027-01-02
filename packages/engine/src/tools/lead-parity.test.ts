@@ -514,7 +514,7 @@ const PLAN: readonly Plan[] = [
       return [
         { action: 'cut', title: 'Train', version: '1.0.0' }, { action: 'edit_notes', releaseId: 'rel-train', notes: 'What shipped' },
         { action: 'set_version', releaseId: 'rel-train', version: '1.0.0' },
-        { action: 'decide', releaseId: 'rel-train', decision: 'go' }, { action: 'land_milestone', milestoneId: M1, mode: 'direct' }, { action: 'sync_prs' },
+        { action: 'decide', releaseId: 'rel-train', decision: 'go' }, { action: 'land_milestone', milestoneId: M1, mode: 'direct' }, { action: 'sync_prs', limit: 100 },
         { action: 'decide', releaseId: 'rel-train', decision: 'set_images', imageOverrides: { updater: false } },
         { action: 'decide', releaseId: 'rel-train', decision: 'reprobe' },
         { action: 'decide', releaseId: 'rel-train', decision: 'go', imageOverrides: { signer: true } },

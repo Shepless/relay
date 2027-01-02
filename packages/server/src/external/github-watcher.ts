@@ -1,7 +1,7 @@
 import {
-  ciFingerprint, conflictFingerprint, GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, parsePrDetailResponse, parsePrStatusResponse, parseViewerPullsResponse,
+  ciFingerprint, completePrDetailResponse, completePullRequest, conflictFingerprint, GITHUB_PR_DETAIL_QUERY, GITHUB_VIEWER_PULLS_QUERY, parsePrDetailResponse, parsePrStatusResponse, parseViewerPullsResponse,
   prStatusQuery, reviewFingerprint, sanitizeGithubText,
-  settleConflict, type GithubPrDetail, type GithubWebhookTarget, type GithubPrStatus,
+  settleConflict, type GithubPageFetch, type GithubPrDetail, type GithubWebhookTarget, type GithubPrStatus,
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { runProgram } from '../providers/launch';
@@ -47,7 +47,10 @@ const BACKOFF_MAX_MS = 60 * 60_000;
 const BATCH = 20;
 /** Most pull requests one tick takes on, so a large backlog is spread over ticks rather than bursting. */
 const DUE_LIMIT = 100;
-/** The signed-in user's own pull requests are looked for this often, in at most three pages of a hundred. */
+/**
+ * The signed-in user's own pull requests are looked for this often, in at most three pages of a hundred: the newest page
+ * every time, then on from where the last look stopped, so every one is reached in turn.
+ */
 const DISCOVER_MS = 5 * 60_000;
 /** With every watched repository verified, new pull requests also arrive by webhook, so discovery is only a safety net. */
 const DISCOVER_INSTANT_MS = 30 * 60_000;
@@ -104,6 +107,8 @@ export class GithubWatcher {
   private pausedUntil = 0;
   /** When the next look for the user's own pull requests is due. */
   private discoverAt = 0;
+  /** Where the next discovery carries on; null once it has reached the end. */
+  private discoverCursor: string | null = null;
   private lastNudgeDiscoverAt = -Infinity;
   /** The wake timer of a nudge burst, and when that burst began (for the cap). */
   private cancelWake: (() => void) | undefined;
@@ -213,10 +218,13 @@ export class GithubWatcher {
     let after: string | null = null;
     for (let page = 0; page < DISCOVER_PAGES && !this.stopped; page++) {
       const found = await this.discoverPage(after);
+      // A failed page keeps the saved place, so the next look asks for it again.
       if (found === null) return;
       store.githubPulls.claimAuthored(found.pulls.map((p) => ({ repo: p.repo, prNumber: p.number, title: p.title, url: p.url, branch: p.branch })));
-      if (found.lowBudget || found.nextCursor === null) return;
-      after = found.nextCursor;
+      // After the newest page, jump to where the last look stopped, unless there is nothing past this page at all.
+      after = page === 0 && found.nextCursor !== null ? this.discoverCursor ?? found.nextCursor : found.nextCursor;
+      this.discoverCursor = after;
+      if (found.lowBudget || after === null) return;
     }
   }
 
@@ -250,14 +258,18 @@ export class GithubWatcher {
     const { data } = reply.value as { data: { repository: Record<string, unknown> } };
     const nodes = data.repository;
     const size = Object.keys(nodes).length;
+    const nodeOf = (prNumber: number): unknown => nodes[Object.hasOwn(nodes, `pr${prNumber}`) ? `pr${prNumber}` : `pr${prNumber}of${size}`];
     const byNumber = new Map(parsed.value.map((p) => [p.number, p]));
+    const unfinished = await this.completeBatch(byNumber, nodeOf);
     let pending = false;
     for (const due of batch) {
       if (this.stopped) break;
       const status = byNumber.get(due.prNumber);
-      const alias = `pr${due.prNumber}`;
-      const node = nodes[Object.hasOwn(nodes, alias) ? alias : `${alias}of${size}`];
-      if (!status) {
+      const node = nodeOf(due.prNumber);
+      const incomplete = unfinished.get(due.prNumber);
+      if (incomplete) {
+        this.fail([due], incomplete.failure, incomplete.resetAt);
+      } else if (!status) {
         if (node === null) this.gone(due);
         else this.fail([due], { code: 'github_error', message: 'Missing pull request in GitHub batch.' });
       } else {
@@ -267,6 +279,28 @@ export class GithubWatcher {
       }
     }
     if (pending) this.options.onPendingPulls?.();
+  }
+
+  /**
+   * Reads every further page of each batched pull request that has more, updating its status in place. Answers those
+   * that could not be finished: a partial list is never recorded.
+   */
+  private async completeBatch(byNumber: Map<number, GithubPrStatus>, nodeOf: (prNumber: number) => unknown) {
+    const unfinished = new Map<number, { failure: { code: string; message: string }; resetAt: number | null }>();
+    const pages = this.pages();
+    for (const number of byNumber.keys()) {
+      if (this.stopped) break;
+      const node = nodeOf(number);
+      const filled = await completePullRequest(node, false, pages.fetch);
+      if (!filled.ok) {
+        unfinished.set(number, { failure: filled, resetAt: pages.resetAt() });
+      } else if (filled.value) {
+        const parsed = parsePrStatusResponse({ data: { repository: { [`pr${number}of1`]: node } } });
+        if (parsed.ok && parsed.value[0]) byNumber.set(number, parsed.value[0]);
+        else unfinished.set(number, { failure: parsed.ok ? { code: 'github_error', message: 'Missing pull request in GitHub pages.' } : parsed, resetAt: null });
+      }
+    }
+    return unfinished;
   }
 
   /** Stores one pull request's check; stop when the limit was hit and the rest of the batch should wait. */
@@ -300,10 +334,12 @@ export class GithubWatcher {
   /** Only commit the batch together with matching evidence. A rate limit also stops the rest of this batch. */
   private async detailFor(repo: string, due: Due, status: GithubPrStatus): Promise<SummaryDetail | { stop: boolean }> {
     const reply = await this.ask(repo, GITHUB_PR_DETAIL_QUERY, due.prNumber);
-    const parsed = reply.ok ? parsePrDetailResponse(reply.value) : reply;
+    const pages = this.pages();
+    const filled = reply.ok ? await completePrDetailResponse(reply.value, pages.fetch) : reply;
+    const parsed = !filled.ok ? filled : reply.ok ? parsePrDetailResponse(reply.value) : reply;
     if (!parsed.ok) {
       // Nothing is recorded, so the fingerprints still differ and the next look tries the detail again.
-      this.fail([due], parsed, reply.resetAt);
+      this.fail([due], parsed, pages.resetAt() ?? reply.resetAt);
       return { stop: parsed.code === 'rate_limited' };
     }
     const detail = parsed.value;
@@ -371,6 +407,23 @@ export class GithubWatcher {
     const [owner, name] = repo.split('/');
     const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, ...(prNumber === undefined ? [] : ['-F', `number=${prNumber}`])];
     return this.graphql(query, variables);
+  }
+
+  /** Further pages of a pull request's lists. Once GitHub limits one, the rest are not sent. */
+  private pages(): { fetch: GithubPageFetch; resetAt: () => number | null } {
+    let resetAt: number | null = null;
+    let limited: Extract<Awaited<ReturnType<GithubPageFetch>>, { ok: false }> | undefined;
+    const fetch: GithubPageFetch = async (query, { id, cursor }) => {
+      if (limited) return limited;
+      const reply = await this.graphql(query, ['-f', `id=${id}`, '-f', `cursor=${cursor}`]);
+      resetAt = reply.resetAt;
+      if (!reply.ok) return { ok: false, code: reply.code === 'rate_limited' ? 'rate_limited' : 'invalid_response', message: reply.message };
+      // A limit can arrive inside an answer GitHub otherwise accepted.
+      const failure = parsePrStatusResponse(reply.value);
+      if (!failure.ok && failure.code === 'rate_limited') limited = failure;
+      return limited ?? { ok: true, value: reply.value };
+    };
+    return { fetch, resetAt: () => resetAt };
   }
 
   /** The query goes in on stdin: a 20-pull-request batch is longer than one command-line argument may be. */

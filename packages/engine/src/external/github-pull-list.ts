@@ -1,9 +1,9 @@
 // The repository's open pull requests as the Pull requests list shows them: GitHub's live page joined with who watches
 // each one on this computer (`host.github.pulls`) and the plain reason a fix cannot be started on it.
-import { GITHUB_PR_DETAIL_QUERY, GITHUB_REPO_PULLS_QUERY, parsePrDetailResponse, parseRepoPullsResponse, PULL_BLOCKS, pullFixBlock, pullOwnership, type GithubPrDetail, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { completePrDetailResponse, GITHUB_PR_DETAIL_QUERY, GITHUB_REPO_PULLS_QUERY, parsePrDetailResponse, parseRepoPullsResponse, PULL_BLOCKS, pullFixBlock, pullOwnership, type GithubPrDetail, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { RunCommand } from '../git/github';
 import type { HostInput, HostOutput } from '../tools/preview';
-import { fault, type Fault, failure, ghGraphql, isFault, parseFailure, readGithubRepo } from './github-api';
+import { fault, type Fault, failure, ghGraphql, githubPages, isFault, parseFailure, readGithubRepo } from './github-api';
 
 type PullsOut = Extract<RpcOutput<'external.items'>, { op: 'pulls' }>;
 type PullRead = Extract<RpcInput<'external.items'>, { op: 'pulls' | 'pull_status' }>;
@@ -117,6 +117,8 @@ async function readDetail(run: RunCommand, repoDir: string, repo: string, prNumb
   // `gh api graphql` exits non-zero when the answer carries errors, so a missing pull request arrives as its stderr.
   if (!('raw' in reply) && MISSING_PULL.test(reply.failed)) return fault('not_found', 'That pull request was not found.');
   if (!('raw' in reply)) return reply.failed === '' ? fault('offline', 'GitHub sent an answer that could not be read.') : failure(reply.failed);
+  const filled = await completePrDetailResponse(reply.raw, githubPages(run, repoDir));
+  if (!filled.ok) return parseFailure(filled);
   const parsed = parsePrDetailResponse(reply.raw);
   if (parsed.ok) return parsed.value;
   return parsed.code === 'github_error' ? fault('not_found', 'That pull request was not found.') : parseFailure(parsed);

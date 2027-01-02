@@ -29,6 +29,12 @@ test('the open-PR probe still lists open pull requests', async () => {
   expect(await probeGitHub('/r', run)).toEqual({ canOpen: true, reason: null, open: [{ number: 7, title: 'Add x', url: 'https://github.com/octo/widgets/pull/7' }] });
 });
 
+test('the open-PR probe lists as many as asked for', async () => {
+  const { run, calls } = fake(ORIGIN, out('Logged in to github.com account octo\n'), out('[]'));
+  await probeGitHub('/r', run, 100);
+  expect(calls[2]?.args.slice(-2)).toEqual(['--limit', '100']);
+});
+
 test('repoOf reads owner/repo and auto-merge permission; a non-GitHub origin is refused', async () => {
   const { run, calls } = fake(ORIGIN, out('{"autoMergeAllowed":true,"nameWithOwner":"octo/widgets"}\n'));
   expect(await repoOf('/r', run)).toEqual({ ok: true, value: { repo: 'octo/widgets', autoMergeAllowed: true } });

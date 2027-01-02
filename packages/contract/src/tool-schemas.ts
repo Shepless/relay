@@ -368,6 +368,7 @@ const ACTION_SETS = {
       decision: choice(['go', 'notYet', 'dismiss', 'abort', 'retry', 'set_images', 'reprobe'], 'What to do with the release: "go" asks the owner and "retry" runs a held release again; "notYet", "dismiss" and "abort" (before it reaches git), "set_images" and "reprobe" run at once.'),
       note: str('Why the release is put off ("decide" with "notYet" only).'),
       imageOverrides: { type: 'object', description: 'Companion image toggles by companion id (true to include, false to skip; the primary image cannot be excluded), for "decide" with "set_images" or "go".' },
+      limit: int('How many open pull requests to list, newest first (default 50); a full list may have more, so ask again for more ("sync_prs").', 1),
       mode: choice(['direct', 'pull_request'], 'How the milestone branch lands ("land_milestone"): straight onto the target branch, or as one pull request (default: the project\'s setting).'),
     },
     actions: {
@@ -376,7 +377,7 @@ const ACTION_SETS = {
       edit_notes: { does: 'Write the open release\'s notes, before it is published.', needs: ['releaseId', 'notes'] },
       decide: { does: 'Answer a release: ask the owner to release it ("go", with any imageOverrides), put it off, dismiss it, abort it before git, retry a held one, choose which companion images it pushes ("set_images"), or ask the registry again what it holds ("reprobe").', takes: ['releaseId', 'milestoneId', 'decision', 'note', 'imageOverrides'] },
       land_milestone: { does: 'Land a milestone\'s own branch on the target branch, directly or as one combined pull request. A direct landing answers "started" at once and saves its outcome on the milestone.', needs: ['milestoneId'], takes: ['mode'] },
-      sync_prs: { does: 'Settle the pull requests GitHub has merged or closed and fast-forward the local target branch (no "git pull" needed).' },
+      sync_prs: { does: 'Settle the pull requests GitHub has merged or closed and fast-forward the local target branch (no "git pull" needed).', takes: ['limit'] },
     },
   },
   milestone: {

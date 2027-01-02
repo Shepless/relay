@@ -6,7 +6,7 @@ import { collectProcess, runGitWhileProgressing, type ProgressLimits } from './g
 
 type PullRequests = RpcOutput<'release.pullRequests'>;
 
-/** How many open pull requests the probe lists. */
+/** How many open pull requests the probe lists unless asked for more. */
 const OPEN_LIMIT = 50;
 /** How many recent pull requests a sync reads, in any state. */
 const SYNC_LIMIT = 100;
@@ -64,12 +64,12 @@ const pullRequestsSchema = RPC_CATALOG['release.pullRequests'].output;
 const onGitHub = (remote: string): boolean => /^(https:\/\/|ssh:\/\/git@|git@)github\.com[/:]/.test(remote.trim());
 
 /** The repository's `origin` on GitHub, the GitHub CLI signed in, and its open pull requests. */
-export async function probeGitHub(repoDir: string, run: RunCommand): Promise<PullRequests> {
+export async function probeGitHub(repoDir: string, run: RunCommand, limit = OPEN_LIMIT): Promise<PullRequests> {
   const remote = await run('git', ['remote', 'get-url', 'origin'], repoDir);
   if (!remote.ok || !onGitHub(remote.stdout)) return refused(NO_REMOTE);
   const auth = await run('gh', ['auth', 'status'], repoDir);
   if (!auth.ok) return refused(auth.reason);
-  const list = await run('gh', ['pr', 'list', '--state', 'open', '--json', 'number,title,url', '--limit', String(OPEN_LIMIT)], repoDir);
+  const list = await run('gh', ['pr', 'list', '--state', 'open', '--json', 'number,title,url', '--limit', String(limit)], repoDir);
   if (!list.ok) return refused(list.reason);
   const unreadable = refused('The GitHub CLI listed pull requests in a form Relay cannot read');
   let open: unknown;

@@ -107,6 +107,17 @@ test('open pull requests are asked of the engine whatever the delivery mode', ()
   expect(screen.calls('release.pullRequests')).toHaveLength(1);
 });
 
+test('a full list of open pull requests offers more', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release()] });
+  const open = Array.from({ length: 50 }, (_, i) => ({ number: i + 1, title: `Change ${i + 1}`, url: `https://github.com/o/r/pull/${i + 1}` }));
+  await screen.answer('release.pullRequests', { canOpen: true, reason: null, open });
+  await click(button('Show more'));
+  expect(screen.calls('release.pullRequests')).toHaveLength(2);
+  await screen.answer('release.pullRequests', { canOpen: true, reason: null, open });
+  expect(buttons().map((each) => each.textContent)).not.toContain('Show more');
+});
+
 test('the gate goes, holds back with a note, or dismisses from the menu, and a failed release retries', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release(), SHIPPED] });

@@ -25,19 +25,25 @@ import { useImageDecisions } from './ReleasePublishPlan';
 import type { VersionController } from './ReleaseVersionPicker';
 import { ReleaseDetailBody, ReleaseDetailHeader, ReleaseDetailTabs, releaseShortTitle, type PlanSlice, type Pulls } from './ReleaseDetail';
 
-const NO_PULLS: Pulls = { open: [], error: null };
+const NO_PULLS: Pulls = { open: [], error: null, showMore: null };
+const PULLS_PAGE = 50;
 
 /** The open pull requests, read once whatever the delivery mode: a quick task may go through one where milestones do not. */
 function useOpenPullRequests(projectId: string): Pulls {
   const socket = useTransport();
   const [pulls, setPulls] = useState<Pulls>(NO_PULLS);
+  const [limit, setLimit] = useState(PULLS_PAGE);
   useEffect(() => {
     let live = true;
     socket
-      .call('release.pullRequests', {}, projectId)
-      .then(({ open }) => live && setPulls({ open, error: null }), (error: unknown) => live && setPulls({ open: [], error: describeSurface(error) }));
+      .call('release.pullRequests', { limit }, projectId)
+      .then(
+        // A full answer may have more behind it.
+        ({ open }) => live && setPulls({ open, error: null, showMore: open.length >= limit ? () => setLimit(limit + PULLS_PAGE) : null }),
+        (error: unknown) => live && setPulls((shown) => ({ open: shown.open, error: describeSurface(error), showMore: null })),
+      );
     return () => void (live = false);
-  }, [socket, projectId]);
+  }, [socket, projectId, limit]);
   return pulls;
 }
 

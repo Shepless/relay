@@ -113,9 +113,9 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (!repoDir || base === undefined) return { hasCode: null, rows: [], error: 'Could not inspect the repository target.' };
     return base ? draftOwners(repoDir, base, check?.signal) : { hasCode: false, rows: [] };
   };
-  const pullRequests = async (): Promise<PullRequests> => {
+  const pullRequests = async (limit?: number): Promise<PullRequests> => {
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
-    const standing = await probeGitHub(repoDir, run);
+    const standing = await probeGitHub(repoDir, run, limit);
     if (!standing.canOpen || worktrees === undefined) return standing;
     const synced = typeof pipeline === 'object' ? await pipeline.syncPullRequests(true)
       : await syncOpenPrStates({ conn, worktrees, run, now: check?.now ?? Date.now, ...(pipeline && { onCommitted: pipeline }) }, true);
@@ -234,7 +234,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       const status = await deliveryStatus(settings.targetBranch, probed);
       return { settings, ...(status === undefined ? {} : { status }) };
     },
-    'release.pullRequests': () => pullRequests(),
+    'release.pullRequests': ({ limit }) => pullRequests(limit),
     'files.settings': (input) => {
       if (input.op === 'set') {
         const { retentionDays } = input;

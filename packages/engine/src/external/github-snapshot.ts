@@ -29,15 +29,13 @@ export function issueSnapshot(detail: GithubIssueDetail, include: ReadonlySet<st
     `# GitHub issue #${issue.number}: ${issue.title}`, UNTRUSTED,
     `${issue.url}\nState: ${issue.state.toLowerCase()}. Opened by ${who(issue.author)}.${issue.labels.length ? ` Labels: ${issue.labels.join(', ')}.` : ''}`,
     '## Description', quote(detail.body || '(no description)'),
-    ...(kept.length ? ['## Comments', ...kept.map((c) => `**${who(c.author)}**\n\n${quote(c.body)}`)] : []),
+    ...(kept.length ? [`## Comments (${kept.length})`, ...kept.map((c) => `**${who(c.author)}**\n\n${quote(c.body)}`)] : []),
     ...leftOut(left),
   ].join('\n\n');
   return { markdown, outsiderText: issue.author.outsider || outsiderKept };
 }
 
 export type PrAlertKind = 'github_ci' | 'github_review' | 'github_conflict';
-const RECENT_ITEMS = 20;
-
 export function prSnapshot(detail: GithubPrDetail, kind: PrAlertKind, include: ReadonlySet<string>): Snapshot {
   // An outside contributor's title is text they chose, so it stays out of what the agent reads unless they are the only way to name the pull request.
   const outsider = detail.author.outsider;
@@ -50,9 +48,9 @@ export function prSnapshot(detail: GithubPrDetail, kind: PrAlertKind, include: R
       `### ${c.name}${c.url ? `\n${c.url}` : ''}`,
       ...c.annotations.map((a) => `- ${a.path}${a.line === null ? '' : `:${a.line}`}: ${a.message}`),
     ].join('\n'));
-    return { markdown: [...head, '## Failing checks', ...(checks.length ? checks : ['(none are failing any more)'])].join('\n\n'), outsiderText: outsider };
+    return { markdown: [...head, `## Failing checks (${checks.length})`, ...(checks.length ? checks : ['(none are failing any more)'])].join('\n\n'), outsiderText: outsider };
   }
-  const { kept, left, outsiderKept } = keep(detail.items.slice(-RECENT_ITEMS), include);
+  const { kept, left, outsiderKept } = keep(detail.items, include);
   const threads = new Map<string, PrItem[]>();
   const others: PrItem[] = [];
   for (const item of kept) {
@@ -60,7 +58,7 @@ export function prSnapshot(detail: GithubPrDetail, kind: PrAlertKind, include: R
     threads.set(item.thread.id, [...(threads.get(item.thread.id) ?? []), item]);
   }
   const items = [...others.map(plainItem), ...[...threads.values()].map(threadBlock)];
-  return { markdown: [...head, '## Review comments', ...(items.length ? items : ['(nothing to show)']), ...leftOut(left)].join('\n\n'), outsiderText: outsider || outsiderKept };
+  return { markdown: [...head, `## Review comments (${kept.length})`, ...(items.length ? items : ['(nothing to show)']), ...leftOut(left)].join('\n\n'), outsiderText: outsider || outsiderKept };
 }
 
 type PrItem = GithubPrDetail['items'][number];

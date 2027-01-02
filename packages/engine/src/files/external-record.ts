@@ -8,15 +8,13 @@ import { lstat, mkdir, open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { changingRecords, indexRecord, unindexRecord } from './record-index';
 
-/** A snapshot is a reference copy, not an archive: longer bodies are cut. */
-const SNAPSHOT_MAX_CHARS = 200_000;
 /** `wx` fails if the name exists, and `O_NOFOLLOW` refuses a planted link. */
 const CREATE_NEW = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 
-/** Drops control characters (keeping tab and newlines) that could corrupt the file or a terminal, and bounds the length. */
+/** Drops control characters (keeping tab and newlines) that could corrupt the file or a terminal. The text is kept whole. */
 const sanitizeSnapshot = (text: string): string =>
   // eslint-disable-next-line no-control-regex
-  text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').slice(0, SNAPSHOT_MAX_CHARS);
+  text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
 
 /**
  * Saves `content` as `reports/external_<uuid>.md` (a name no title-slugged report can take), then inserts `link` naming it.

@@ -26,4 +26,16 @@ describe('prSnapshot review comments', () => {
     expect(outsiderText).toBe(false);
     expect(prSnapshot(detail, 'github_review', new Set(['3'])).markdown).toContain('**rando** (outside contributor,');
   });
+
+  it('keeps every comment and failing check, and says exactly how many', () => {
+    const items = Array.from({ length: 130 }, (_, i) => item(`c${i}`, 'maint', 'team', `note-${i}.`, { kind: 'comment', thread: null, path: null }));
+    const failedChecks = Array.from({ length: 120 }, (_, i) => ({ name: `job-${i}.`, runId: i, url: null, annotations: [] }));
+    const big = { ...detail, items, failedChecks } as unknown as GithubPrDetail;
+    const review = prSnapshot(big, 'github_review', new Set()).markdown;
+    expect(review).toContain('## Review comments (130)');
+    expect(review).toContain('note-0.');
+    const ci = prSnapshot(big, 'github_ci', new Set()).markdown;
+    expect(ci).toContain('## Failing checks (120)');
+    expect(ci).toContain('job-119.');
+  });
 });

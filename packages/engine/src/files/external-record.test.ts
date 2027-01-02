@@ -27,6 +27,8 @@ test('a snapshot is written sanitized under a collision-proof name, linked, and 
   expect(readFileSync(join(p.recordsDir, path), 'utf8')).toBe('# Bug\nbody[31m red');
   expect(p.links.byRecordPath(path)).toMatchObject({ remoteId: '7', milestoneId: MILESTONE });
   const second = await saveExternalSnapshot(p.conn, p.recordsDir, p.links, link, 'again');
+  const long = await saveExternalSnapshot(p.conn, p.recordsDir, p.links, link, 'x'.repeat(250_000));
+  expect(readFileSync(join(p.recordsDir, long), 'utf8')).toHaveLength(250_000);
   expect(second).not.toBe(path);
 
   // an unlinked report beside them is cleaned; the linked snapshots are neither counted nor deleted
@@ -34,7 +36,7 @@ test('a snapshot is written sanitized under a collision-proof name, linked, and 
   writeFileSync(join(p.recordsDir, 'reports', 'loose.md'), 'x');
   expect((await previewCleanup(p.conn, p.recordsDir, () => 1)).buckets.unlinkedReportsDesigns.count).toBe(1);
   await runCleanup(p.conn, p.recordsDir, ['unlinkedReportsDesigns'], () => 1);
-  expect(readdirSync(join(p.recordsDir, 'reports')).sort()).toEqual([path, second].map((each) => each.slice('reports/'.length)).sort());
+  expect(readdirSync(join(p.recordsDir, 'reports')).sort()).toEqual([path, second, long].map((each) => each.slice('reports/'.length)).sort());
   p.links.remove(p.links.byRecordPath(path)!.id);
   await runCleanup(p.conn, p.recordsDir, ['unlinkedReportsDesigns'], () => 1);
   expect(existsSync(join(p.recordsDir, path))).toBe(false);

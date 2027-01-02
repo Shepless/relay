@@ -738,3 +738,57 @@ test('legacy and damaged summaries fall back safely without extra GitHub request
     }
   }
 });
+
+test('a failing check past the first page raises its alert', async () => {
+  const t = setup(1);
+  const first = structuredClone(BATCH);
+  const commit = first.data.repository.pr15247!.commits.nodes[0]!.commit;
+  const contexts = commit.statusCheckRollup.contexts as { nodes: { conclusion?: string }[]; pageInfo?: object };
+  const failing = contexts.nodes.filter((c) => c.conclusion === 'FAILURE');
+  Object.assign(commit, { id: 'C' });
+  contexts.nodes = contexts.nodes.filter((c) => !failing.includes(c));
+  contexts.pageInfo = { hasNextPage: true, endCursor: 'more' };
+  const page = { data: { node: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: failing } } } } };
+  const asked: string[] = [];
+  const watcher = new GithubWatcher({
+    store: t.store, now: () => t.clock.now,
+    run: async (args, query) => {
+      if (query === GITHUB_PR_DETAIL_QUERY) return reply(DETAIL);
+      if (args.includes('cursor=more')) {
+        asked.push('page');
+        return reply(page);
+      }
+      return reply(first);
+    },
+  });
+  await watcher.tick();
+  expect(asked).toEqual(['page']);
+  expect(t.store.githubPulls.listActiveAlerts().map((a) => a.kind)).toContain('ci');
+});
+
+test('discovery carries on from where the last look stopped, reading the newest page each time, then starts over', async () => {
+  const t = discovery();
+  const asked: string[] = [];
+  const LAST = 6;
+  const watcher = new GithubWatcher({
+    store: t.store, now: () => t.clock.now,
+    run: async (args, query) => {
+      if (query !== GITHUB_VIEWER_PULLS_QUERY) return t.run(args, query);
+      const page = Number(args.find((a) => a.startsWith('after='))?.slice('after='.length) ?? 1);
+      asked.push(String(page));
+      const answer = structuredClone(t.viewer);
+      Object.assign(answer.data.viewer.pullRequests, { pageInfo: { hasNextPage: page < LAST, endCursor: String(page + 1) } });
+      return reply(answer);
+    },
+  });
+  const look = async () => {
+    asked.length = 0;
+    t.clock.now += 6 * MIN;
+    await watcher.tick();
+    return asked.join(' ');
+  };
+  expect(await look()).toBe('1 2 3');
+  expect(await look()).toBe('1 4 5');
+  expect(await look()).toBe('1 6');
+  expect(await look()).toBe('1 2 3');
+});

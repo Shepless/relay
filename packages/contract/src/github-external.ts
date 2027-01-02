@@ -64,17 +64,26 @@ function bodyFailure(raw: unknown): GithubFailure | null {
 
 const AUTHOR = 'author { login __typename } authorAssociation';
 
-function pullFields(detail: boolean): string {
-  const comment = `id createdAt lastEditedAt ${detail ? `${AUTHOR} body` : ''}`;
-  return `number state headRefOid mergeable isDraft reviewDecision
-    commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { totalCount nodes {
-      __typename ... on CheckRun { name databaseId status conclusion ${detail ? `detailsUrl
+const OLDER = 'pageInfo { hasPreviousPage startCursor }';
+const NEWER = 'pageInfo { hasNextPage endCursor }';
+
+// The node fields of each paged list, shared by its first page and every later one.
+const commentFields = (detail: boolean): string => `id createdAt lastEditedAt ${detail ? `${AUTHOR} body` : ''}`;
+const checkFields = (detail: boolean): string => `__typename ... on CheckRun { name databaseId status conclusion ${detail ? `detailsUrl
         annotations(first: 10) { nodes { path message annotationLevel location { start { line } } } }` : ''} }
-      ... on StatusContext { context state ${detail ? 'targetUrl' : ''} } } } } } } }
-    reviews(last: 20) { totalCount nodes { id ${AUTHOR} state body createdAt submittedAt lastEditedAt } }
-    comments(last: 20) { totalCount nodes { ${comment} } }
-    reviewThreads(last: 20) { totalCount nodes { id isResolved isOutdated path line startLine originalLine originalStartLine
-      comments(last: 10) { totalCount nodes { ${comment} ${detail ? 'diffHunk' : ''} } } } }`;
+      ... on StatusContext { context state ${detail ? 'targetUrl' : ''} }`;
+const REVIEW_FIELDS = `id ${AUTHOR} state body createdAt submittedAt lastEditedAt`;
+const replyFields = (detail: boolean): string => `${commentFields(detail)} ${detail ? 'diffHunk' : ''}`;
+const threadFields = (detail: boolean): string => `id isResolved isOutdated path line startLine originalLine originalStartLine
+      comments(last: 10) { totalCount ${OLDER} nodes { ${replyFields(detail)} } }`;
+
+function pullFields(detail: boolean): string {
+  return `id number state headRefOid mergeable isDraft reviewDecision
+    commits(last: 1) { nodes { commit { id oid statusCheckRollup { state contexts(first: 100) { totalCount ${NEWER} nodes {
+      ${checkFields(detail)} } } } } } }
+    reviews(last: 20) { totalCount ${OLDER} nodes { ${REVIEW_FIELDS} } }
+    comments(last: 20) { totalCount ${OLDER} nodes { ${commentFields(detail)} } }
+    reviewThreads(last: 20) { totalCount ${OLDER} nodes { ${threadFields(detail)} } }`;
 }
 
 const PR_STATUS_FIELDS = pullFields(false);
@@ -374,6 +383,126 @@ export function parsePrDetailResponse(raw: unknown): GithubResult<GithubPrDetail
   } };
 }
 
+// ---------- further pages ----------
+
+/**
+ * Reads one further page: the caller's only part, so no transport lives here. It answers the raw GraphQL body, or why
+ * there is none.
+ */
+export type GithubPageFetch = (query: string, variables: { readonly id: string; readonly cursor: string }) => Promise<GithubResult<unknown>>;
+
+/** A list this long (100 items a page) is not followed further: the read fails rather than passing on part of it. */
+const GITHUB_PAGE_GUARD = 100;
+
+interface PagedList {
+  /** The GraphQL type that holds the list, and that holder's node id. */
+  on: 'PullRequest' | 'Commit' | 'PullRequestReviewThread' | 'Issue';
+  id: string | null;
+  key: string;
+  fields: string;
+  /** `older` lists start at their newest end and page backwards; `newer` ones start at their oldest. */
+  toward: 'older' | 'newer';
+  /** A commit's check list sits one level down, in its rollup. */
+  within?: 'statusCheckRollup';
+}
+
+const unread = (message: string): GithubFailure => ({ ok: false, code: 'invalid_response', message });
+
+function pageQuery({ on, key, fields, toward, within }: PagedList): string {
+  const list = `${key}(${toward === 'older' ? 'last: 100, before' : 'first: 100, after'}: $cursor) { ${toward === 'older' ? OLDER : NEWER} nodes { ${fields} } }`;
+  return `query($id: ID!, $cursor: String!) { node(id: $id) { ... on ${on} { ${within ? `${within} { ${list} }` : list} } } }`;
+}
+
+/** The cursor of the page after what `connection` holds; `null` once it holds the end of the list. */
+function nextCursor(connection: Json, toward: PagedList['toward']): string | null {
+  const info = obj(connection.pageInfo);
+  if (toward === 'older') return info?.hasPreviousPage === true ? str(info.startCursor) ?? '' : null;
+  return info?.hasNextPage === true ? str(info.endCursor) ?? '' : null;
+}
+
+/** The list a raw `pageQuery` answer holds, if it has one. */
+function pageOf(raw: unknown, { key, within }: PagedList): Json | null {
+  const node = obj(obj(obj(raw)?.data)?.node);
+  return obj((within ? obj(node?.[within]) : node)?.[key]);
+}
+
+/** One page's `nodes` and `pageInfo`, or why the answer cannot be used. */
+function readPage(raw: unknown, list: PagedList): GithubResult<{ nodes: unknown[]; pageInfo: unknown }> {
+  const failure = bodyFailure(raw);
+  if (failure?.code === 'rate_limited') return failure;
+  const page = pageOf(raw, list);
+  const clean = !failure && arr(obj(raw)?.errors).length === 0;
+  if (!clean || !Array.isArray(page?.nodes)) return unread('GitHub returned an incomplete page.');
+  return { ok: true, value: { nodes: page.nodes as unknown[], pageInfo: page.pageInfo } };
+}
+
+/** Follows one list's cursors, adding every page's nodes to `connection` in place. Answers whether it read any. */
+async function followPages(connection: unknown, list: PagedList, fetch: GithubPageFetch): Promise<GithubResult<boolean>> {
+  const target = obj(connection);
+  if (!target) return { ok: true, value: false };
+  const query = pageQuery(list);
+  const seen = new Set<string>();
+  for (let cursor = nextCursor(target, list.toward); cursor !== null; cursor = nextCursor(target, list.toward)) {
+    if (!list.id || !cursor || seen.has(cursor) || seen.size >= GITHUB_PAGE_GUARD) return unread('GitHub did not finish listing this item.');
+    seen.add(cursor);
+    const reply = await fetch(query, { id: list.id, cursor });
+    if (!reply.ok) return reply;
+    const page = readPage(reply.value, list);
+    if (!page.ok) return page;
+    const held = Array.isArray(target.nodes) ? (target.nodes as unknown[]) : [];
+    target.nodes = list.toward === 'older' ? [...page.value.nodes, ...held] : [...held, ...page.value.nodes];
+    target.pageInfo = page.value.pageInfo;
+  }
+  return { ok: true, value: seen.size > 0 };
+}
+
+/** Runs each read in turn, stopping at the first failure; answers whether any of them read a page. */
+async function followAll(reads: readonly (() => Promise<GithubResult<boolean>>)[]): Promise<GithubResult<boolean>> {
+  let any = false;
+  for (const read of reads) {
+    const done = await read();
+    if (!done.ok) return done;
+    any ||= done.value;
+  }
+  return { ok: true, value: any };
+}
+
+/**
+ * Completes a raw pull request (from the status batch or, with `detail`, the detail query) in place: every check,
+ * review, comment, unresolved thread and reply past its first page. Resolved threads are never shown, so their
+ * replies are not read. Answers whether anything was added.
+ */
+export async function completePullRequest(pullRequest: unknown, detail: boolean, fetch: GithubPageFetch): Promise<GithubResult<boolean>> {
+  const pr = obj(pullRequest);
+  if (!pr) return { ok: true, value: false };
+  const id = str(pr.id);
+  const commit = obj(nodes(pr.commits)[0]?.commit);
+  const own = (key: string, fields: string) => () => followPages(pr[key], { on: 'PullRequest', id, key, fields, toward: 'older' }, fetch);
+  const lists = await followAll([
+    () => followPages(obj(commit?.statusCheckRollup)?.contexts, {
+      on: 'Commit', id: str(commit?.id), key: 'contexts', fields: checkFields(detail), toward: 'newer', within: 'statusCheckRollup',
+    }, fetch),
+    own('reviews', REVIEW_FIELDS), own('comments', commentFields(detail)), own('reviewThreads', threadFields(detail)),
+  ]);
+  if (!lists.ok) return lists;
+  const replies = await followAll(nodes(pr.reviewThreads).filter((t) => t.isResolved !== true).map((t) => () =>
+    followPages(t.comments, { on: 'PullRequestReviewThread', id: str(t.id), key: 'comments', fields: replyFields(detail), toward: 'older' }, fetch)));
+  return replies.ok ? { ok: true, value: lists.value || replies.value } : replies;
+}
+
+/** `completePullRequest` for a raw detail reply; a reply that already failed is left for the parser to report. */
+export async function completePrDetailResponse(raw: unknown, fetch: GithubPageFetch): Promise<GithubResult<boolean>> {
+  if (bodyFailure(raw) || arr(obj(raw)?.errors).length) return { ok: true, value: false };
+  return completePullRequest(obj(obj(obj(raw)?.data)?.repository)?.pullRequest, true, fetch);
+}
+
+/** Completes a raw issue detail reply in place with every comment past the first page. */
+export async function completeIssueResponse(raw: unknown, fetch: GithubPageFetch): Promise<GithubResult<boolean>> {
+  if (bodyFailure(raw)) return { ok: true, value: false };
+  const node = obj(obj(obj(raw)?.data)?.node);
+  return followPages(node?.comments, { on: 'Issue', id: str(node?.id), key: 'comments', fields: ISSUE_COMMENT_FIELDS, toward: 'newer' }, fetch);
+}
+
 // ---------- ownership and fix safety ----------
 
 /** `authored` = the signed-in user opened it; `adopted` = taken over from someone else; `relay` = Relay's own fix slice owns it. */
@@ -518,10 +647,12 @@ export function parseIssuesResponse(raw: unknown): GithubResult<GithubIssuePage>
 
 // ---------- one issue ----------
 
-/** One issue by its node id, with its body and first 50 comments. */
+const ISSUE_COMMENT_FIELDS = `id ${AUTHOR} body createdAt`;
+
+/** One issue by its node id, with its body and first page of comments (`completeIssueResponse` reads the rest). */
 export const GITHUB_ISSUE_DETAIL_QUERY = `query($id: ID!) { node(id: $id) { __typename ... on Issue {
   id number title body state url createdAt updatedAt ${AUTHOR} labels(first: 10) { nodes { name } } milestone { title }
-  comments(first: 50) { totalCount nodes { id ${AUTHOR} body createdAt } } } } }`;
+  comments(first: 50) { totalCount ${NEWER} nodes { ${ISSUE_COMMENT_FIELDS} } } } } }`;
 
 export interface GithubIssueDetail { issue: GithubIssue; body: string; comments: { id: string; author: GithubAuthor; body: string; createdAt: string }[] }
 

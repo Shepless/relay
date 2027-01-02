@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  ciFingerprint, conflictFingerprint, GITHUB_ISSUES_QUERY, GITHUB_PR_DETAIL_QUERY, GITHUB_REPO_PULLS_QUERY, GITHUB_VIEWER_PULLS_QUERY, githubAuthor,
-  type GithubResult, issueSearchString, parseIssuesResponse, parsePrDetailResponse, parsePrStatusResponse, parseRepoPullsResponse, parseViewerPullsResponse,
+  ciFingerprint, completeIssueResponse, completePullRequest, conflictFingerprint, type GithubPageFetch, GITHUB_ISSUES_QUERY, GITHUB_PR_DETAIL_QUERY, GITHUB_REPO_PULLS_QUERY, GITHUB_VIEWER_PULLS_QUERY, githubAuthor,
+  type GithubResult, issueSearchString, parseIssueDetailResponse, parseIssuesResponse, parsePrDetailResponse, parsePrStatusResponse, parseRepoPullsResponse, parseViewerPullsResponse,
   prStatusQuery, PULL_BLOCKS, PULL_OWNERSHIPS, pullFixBlock, pullOwnership, reviewFingerprint, sanitizeGithubText, settleConflict,
 } from './github-external';
 
@@ -361,5 +361,88 @@ describe('issues', () => {
     last.data.search.pageInfo.hasNextPage = false;
     expect(value(parseIssuesResponse(last)).nextCursor).toBeNull();
     expect(parseIssuesResponse(RATE_LIMITED)).toMatchObject({ code: 'rate_limited' });
+  });
+});
+
+describe('further pages', () => {
+  const open = <T>(nodes: T[], more: object) => ({ totalCount: nodes.length, pageInfo: more, nodes });
+  const older = (cursor: string | null) => ({ hasPreviousPage: cursor !== null, startCursor: cursor });
+  const newer = (cursor: string | null) => ({ hasNextPage: cursor !== null, endCursor: cursor });
+  /** Serves each list's remaining pages by its cursor, wrapped the way `node(id:)` answers. */
+  const serve = (pages: Record<string, object>) => {
+    const asked: string[] = [];
+    const fetch: GithubPageFetch = async (_query, { id, cursor }) => {
+      asked.push(`${id} ${cursor}`);
+      return { ok: true, value: { data: { node: pages[cursor] } } };
+    };
+    return { fetch, asked };
+  };
+
+  /** The captured pull request, cut so that each list's first page holds only its last captured item. */
+  function paged() {
+    type List<T> = { totalCount?: number; pageInfo?: object; nodes: T[] };
+    interface Paged {
+      id?: string;
+      commits: { nodes: { commit: { id?: string; statusCheckRollup: { contexts: List<Run> } } }[] };
+      reviews: List<Item>; comments: List<Item>;
+      reviewThreads: List<{ id: string; isResolved: boolean; comments: List<Item> }>;
+    }
+    const pr = structuredClone(DETAIL.data.repository.pullRequest) as unknown as Paged;
+    const long = fixture<typeof DETAIL>('pr-detail-long-thread').data.repository.pullRequest;
+    pr.reviewThreads.nodes.push({ ...structuredClone(long.reviewThreads.nodes.find((t) => !t.isResolved)!), id: 'T' });
+    pr.reviewThreads.totalCount = pr.reviewThreads.nodes.length;
+    const whole = value(parsePrDetailResponse({ data: { repository: { pullRequest: structuredClone(pr) } } }));
+    const contexts = pr.commits.nodes[0]!.commit.statusCheckRollup.contexts;
+    const failing = contexts.nodes.find((c) => c.conclusion === 'FAILURE')!;
+    const total = contexts.nodes.length;
+    const held = { checks: contexts.nodes.filter((c) => c !== failing), comments: pr.comments.nodes, reviews: pr.reviews.nodes, threads: pr.reviewThreads.nodes };
+    const thread = held.threads.find((t) => !t.isResolved)!;
+    const replies = thread.comments.nodes;
+    thread.comments = { totalCount: replies.length + 1, pageInfo: older('reply'), nodes: replies };
+    const firstReply = { ...replies[0]!, id: 'reply-older', createdAt: '2020-01-01T00:00:00Z' };
+    pr.id = 'PR';
+    pr.commits.nodes[0]!.commit.id = 'C';
+    pr.commits.nodes[0]!.commit.statusCheckRollup.contexts = { ...open(held.checks, newer('check')), totalCount: total };
+    pr.reviews = { totalCount: held.reviews.length, pageInfo: older('review'), nodes: [] };
+    pr.comments = { totalCount: held.comments.length, pageInfo: older('comment'), nodes: [] };
+    pr.reviewThreads = { totalCount: held.threads.length, pageInfo: older('thread'), nodes: [] };
+    const server = serve({
+      check: { statusCheckRollup: { contexts: open([failing], newer(null)) } },
+      review: { reviews: open(held.reviews, older(null)) },
+      comment: { comments: open(held.comments, older(null)) },
+      thread: { reviewThreads: open(held.threads, older(null)) },
+      reply: { comments: open([firstReply], older(null)) },
+    });
+    return { pr, ...server, thread, whole };
+  }
+
+  it('follows every list and unresolved thread, so a failing check and feedback past the first page are read', async () => {
+    const { pr, fetch, asked, thread, whole } = paged();
+    expect(value(await completePullRequest(pr, true, fetch))).toBe(true);
+    expect(asked).toEqual(['C check', 'PR review', 'PR comment', 'PR thread', `${thread.id} reply`]);
+    const read = value(parsePrDetailResponse({ data: { repository: { pullRequest: pr } } }));
+    expect(read).toMatchObject({ checksPartial: false, activityPartial: false, threadsPartial: false });
+    expect(read.failedChecks).toEqual(whole.failedChecks);
+    expect(read.items.map((i) => i.id)).toEqual(['reply-older', ...whole.items.map((i) => i.id)]);
+  });
+
+  it('asks nothing of a pull request with one page, and fails rather than keeping part of a list', async () => {
+    const none = serve({});
+    expect(value(await completePullRequest(structuredClone(DETAIL.data.repository.pullRequest), true, none.fetch))).toBe(false);
+    expect(none.asked).toEqual([]);
+    const stuck = serve({ review: { reviews: open([], older('review')) } });
+    const pr = { id: 'PR', reviews: open([], older('review')) };
+    expect(await completePullRequest(pr, false, stuck.fetch)).toMatchObject({ ok: false, code: 'invalid_response' });
+    expect(stuck.asked).toHaveLength(1);
+    const limited: GithubPageFetch = async () => ({ ok: true, value: RATE_LIMITED });
+    expect(await completePullRequest({ id: 'PR', comments: open([], older('c')) }, false, limited)).toMatchObject({ ok: false, code: 'rate_limited' });
+  });
+
+  it('reads every issue comment past the first page', async () => {
+    const comment = (id: string) => ({ id, author: { login: 'a', __typename: 'User' }, authorAssociation: 'MEMBER', body: id, createdAt: '2026-01-01T00:00:00Z' });
+    const raw = { data: { node: { __typename: 'Issue', id: 'I', number: 1, url: 'u', comments: open([comment('one')], newer('next')) } } };
+    const server = serve({ next: { comments: open([comment('two')], newer(null)) } });
+    await completeIssueResponse(raw, server.fetch);
+    expect(value(parseIssueDetailResponse(raw)).comments.map((c) => c.id)).toEqual(['one', 'two']);
   });
 });
