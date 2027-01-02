@@ -11,9 +11,13 @@
   },
   "include": [
     "packages/contract/src/**/*.test.ts",
+    "packages/contract/tests/**/*.test.ts",
     "packages/storage/src/**/*.test.ts",
+    "packages/storage/tests/**/*.test.ts",
     "packages/engine/src/**/*.test.ts",
+    "packages/engine/tests/**/*.test.ts",
     "packages/server/src/**/*.test.ts",
+    "packages/server/tests/**/*.test.ts",
     "vitest.config.ts"
   ],
   "references": [{ "path": "packages/contract" }, { "path": "packages/storage" }, { "path": "packages/engine" }, { "path": "packages/server" }]

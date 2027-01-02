@@ -19,9 +19,9 @@ const PARITY_GUARD = 'packages/engine/src/tools/lead-parity.test.ts';
 
 // A leaf is a plain web .ts/.tsx source or test: nothing depends on the web package, and `vitest related` follows
 // static imports only. Styles and anything else stay on the package gate (the token guard reads them off disk).
-export const LEAF_FILE = /^packages\/web\/src\/[\w./-]+\.tsx?$/;
-// A related run takes any plain .ts/.tsx under a package's src/: Vitest resolves the workspace packages to source, so its import closure crosses them.
-export const RELATED_FILE = /^packages\/(?:contract|storage|engine|server|web)\/src\/[\w./-]+\.tsx?$/;
+export const LEAF_FILE = /^packages\/web\/(?:src\/[\w./-]+|tests\/[\w./-]+\.test)\.tsx?$/;
+// A related run takes any plain .ts/.tsx under a package's src/, or a test under its tests/: Vitest resolves the workspace packages to source, so its import closure crosses them.
+export const RELATED_FILE = /^packages\/(?:contract|storage|engine|server|web)\/(?:src\/[\w./-]+|tests\/[\w./-]+\.test)\.tsx?$/;
 // Repository prose that no gate reads: an allowlist, so code, config and package files can never pass as docs.
 export const DOC_FILE = /^(?:(?:README|CHANGELOG|THIRD_PARTY_NOTICES)\.md|LICENSE|docs\/(?:[^/]+\/)*[^/]+\.md)$/;
 const CODE = /\.(?:ts|tsx|css)$/;
@@ -73,8 +73,10 @@ function classify(path, deleted) {
   const where = inPackage(path);
   if (!where) return `${path} is outside the packages' source`;
   const { pkg, rel } = where;
-  if (!rel.startsWith('src/') || !CODE.test(rel)) return `${path} is not package source or a test`;
-  if (TEST.test(rel)) return { packages: [pkg], guards: [] }; // nothing imports a test file, deleted or not
+  const test = TEST.test(rel);
+  // Only tests are recognised under tests/: a helper or fixture there widens to full.
+  if (!CODE.test(rel) || !(rel.startsWith('src/') || (test && rel.startsWith('tests/')))) return `${path} is not package source or a test`;
+  if (test) return { packages: [pkg], guards: [] }; // nothing imports a test file, deleted or not
   if (deleted) return `${path} was removed or renamed; dependents cannot be trusted`;
   if (PROTOCOL.test(rel)) return `${path} changes the wire protocol`;
   if (pkg === 'storage' && MIGRATION.test(rel)) return `${path} is a migration`;

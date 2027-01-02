@@ -59,7 +59,8 @@
     },
     {
       "files": [
-        "packages/contract/src/**/*.{ts,tsx}"
+        "packages/contract/src/**/*.{ts,tsx}",
+        "packages/contract/tests/**/*.{ts,tsx}"
       ],
       "rules": {
         "no-restricted-imports": [
@@ -85,7 +86,8 @@
     },
     {
       "files": [
-        "packages/storage/src/**/*.{ts,tsx}"
+        "packages/storage/src/**/*.{ts,tsx}",
+        "packages/storage/tests/**/*.{ts,tsx}"
       ],
       "rules": {
         "no-restricted-imports": [
@@ -107,7 +109,8 @@
     },
     {
       "files": [
-        "packages/engine/src/**/*.{ts,tsx}"
+        "packages/engine/src/**/*.{ts,tsx}",
+        "packages/engine/tests/**/*.{ts,tsx}"
       ],
       "rules": {
         "no-restricted-imports": [
@@ -128,7 +131,8 @@
     },
     {
       "files": [
-        "packages/server/src/**/*.{ts,tsx}"
+        "packages/server/src/**/*.{ts,tsx}",
+        "packages/server/tests/**/*.{ts,tsx}"
       ],
       "rules": {
         "no-restricted-imports": [
@@ -149,7 +153,8 @@
     },
     {
       "files": [
-        "packages/web/src/**/*.{ts,tsx}"
+        "packages/web/src/**/*.{ts,tsx}",
+        "packages/web/tests/**/*.{ts,tsx}"
       ],
       "rules": {
         "no-restricted-imports": [

@@ -24,7 +24,7 @@ export default defineConfig({
     // `bench` is a later group, so it starts only once every other test file has ended (see BENCH_TESTS).
     // One worker there, so the benchmarks never run beside each other.
     projects: [
-      { extends: true, test: { name: 'unit', include: ['packages/*/src/**/*.test.{ts,tsx}'], exclude: [...configDefaults.exclude, ...BENCH_TESTS] } },
+      { extends: true, test: { name: 'unit', include: ['packages/*/src/**/*.test.{ts,tsx}', 'packages/*/tests/**/*.test.{ts,tsx}'], exclude: [...configDefaults.exclude, ...BENCH_TESTS] } },
       { extends: true, test: { name: 'bench', include: BENCH_TESTS, maxWorkers: 1, sequence: { groupOrder: 1 } } },
     ],
   },

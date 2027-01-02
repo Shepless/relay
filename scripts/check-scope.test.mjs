@@ -47,6 +47,21 @@ test('renames consider both paths and deletes only stay scoped for test files', 
   assert.deepEqual(pick({ status: 'D', path: 'packages/engine/src/a.test.ts' }).packages, ['engine']);
 });
 
+test('tests in a package tests folder are scoped like tests beside the source; anything else there is full', () => {
+  for (const pkg of ['contract', 'storage', 'engine', 'server', 'web']) {
+    assert.deepEqual(pick(`packages/${pkg}/tests/a/b.test.ts`).packages, [pkg], pkg);
+  }
+  const web = 'packages/web/tests/a.test.tsx';
+  assert.deepEqual(pick(web).leaf, [web]);
+  const engine = 'packages/engine/tests/a.test.ts';
+  assert.deepEqual(pick(engine).related, [engine]);
+  assert.deepEqual(pick({ status: 'D', path: engine }).packages, ['engine']);
+  assert.deepEqual(pick({ status: 'R', oldPath: 'packages/engine/src/a.test.ts', path: engine }).packages, ['engine']);
+  isFull('packages/engine/tests/fixture.ts');
+  isFull('packages/web/tests/helpers.ts');
+  isFull('packages/web/tests/data.json');
+});
+
 test('visual sources keep the token guard and actions/tools keep the Lead parity guard', () => {
   const visual = pick('packages/web/src/screens/Home.tsx');
   assert.deepEqual(visual.guards, ['packages/web/src/styles/tokens.test.ts']);
